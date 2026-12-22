@@ -1,0 +1,4418 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>あみだに せんを かき足す</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: #FAF5E8;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const LW = 1194;
+  const LH = 834;
+  // Each wish differs from both the starting pole and the untouched wooden route.
+  // The first round keeps the familiar middle -> cushion, or left -> hat, choice.
+  const SMALL_BOARD = {
+    cols: [277, 597, 917],
+    rounds: [
+      { start: 1, goal: 0 }, { start: 0, goal: 2 }, { start: 0, goal: 1 }
+    ],
+    index: 0
+  };
+  const WIDE_BOARD = {
+    cols: [165, 453, 741, 1029],
+    rounds: [
+      { start: 2, goal: 3 }, { start: 2, goal: 0 },
+      { start: 3, goal: 1 }, { start: 0, goal: 2 },
+      { start: 1, goal: 3 }, { start: 1, goal: 0 },
+      { start: 0, goal: 1 }, { start: 3, goal: 2 }
+    ],
+    index: 0
+  };
+  let board = SMALL_BOARD;
+  let COLS = board.cols;
+  function round(offset = 0) {
+    return board.rounds[(board.index + offset) % board.rounds.length];
+  }
+  const BOARD_BUTTON = { x: 1127, y: 129, halfW: 60, halfH: 61 };
+  const BEAM_Y = 26;
+  const CHILD_SCALE = 1.45;
+  const CHILD_H = 78 * CHILD_SCALE;
+  const TOP_Y = Math.ceil(94 + CHILD_H); // room for the picture above the child's hair
+  const WAIT_CENTER_Y = TOP_Y - CHILD_H * 0.48;
+  const BOT_Y = 662;
+  const INIT_RUNG_Y = 526;
+  const FLOOR_Y = 744;
+
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    canvas.width = Math.round(vw * dpr);
+    canvas.height = Math.round(vh * dpr);
+    viewScale = Math.min(vw / LW, vh / LH);
+    viewOffsetX = (vw - LW * viewScale) * 0.5;
+    viewOffsetY = (vh - LH * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toLogical(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // ==================== Web Audio API Synthesizer ====================
+  let audioCtx = null;
+  let masterGain = null;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.56;
+      masterGain.connect(audioCtx.destination);
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  const PENTA_FREQS = [
+    523.25, 587.33, 659.25, 783.99, 880.00,
+    1046.50, 1174.66, 1318.51, 1567.98, 1760.00,
+    2093.00, 2349.32, 2637.02
+  ];
+
+  function playMarimba(freq, volume = 0.35, delay = 0, bright = false) {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime + delay;
+
+    const osc1 = audioCtx.createOscillator();
+    const osc2 = audioCtx.createOscillator();
+    const gain1 = audioCtx.createGain();
+    const gain2 = audioCtx.createGain();
+
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(freq, t);
+
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(freq * (bright ? 3.0 : 4.0), t);
+
+    gain1.gain.setValueAtTime(0.0001, t);
+    gain1.gain.linearRampToValueAtTime(volume, t + 0.006);
+    gain1.gain.exponentialRampToValueAtTime(0.0008, t + 0.5);
+
+    gain2.gain.setValueAtTime(0.0001, t);
+    gain2.gain.linearRampToValueAtTime(volume * (bright ? 0.3 : 0.16), t + 0.003);
+    gain2.gain.exponentialRampToValueAtTime(0.0001, t + 0.095);
+
+    osc1.connect(gain1);
+    osc2.connect(gain2);
+    gain1.connect(masterGain);
+    gain2.connect(masterGain);
+
+    osc1.start(t);
+    osc2.start(t);
+    osc1.stop(t + 0.52);
+    osc2.stop(t + 0.11);
+  }
+
+  function playWoodTap(pitch = 340, vol = 0.22) {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(pitch, t);
+    osc.frequency.exponentialRampToValueAtTime(pitch * 0.55, t + 0.068);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + 0.08);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(t);
+    osc.stop(t + 0.085);
+  }
+
+  function playRippleDrop() {
+    if (!audioCtx) return;
+    const f = 740 + Math.random() * 240;
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(f, t);
+    osc.frequency.exponentialRampToValueAtTime(f * 1.25, t + 0.09);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.085, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(t);
+    osc.stop(t + 0.15);
+  }
+
+  function playStartSlide() {
+    playMarimba(392.00, 0.23, 0.00);
+    playMarimba(523.25, 0.26, 0.06);
+    playMarimba(659.25, 0.29, 0.12);
+  }
+
+  function playRungSnap() {
+    playWoodTap(430, 0.24);
+    playMarimba(698.46, 0.20, 0.02);
+  }
+
+  function playRungReject() {
+    if (!audioCtx) return;
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, t);
+    osc.frequency.linearRampToValueAtTime(155, t + 0.11);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.16, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + 0.13);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(t);
+    osc.stop(t + 0.14);
+  }
+
+  function playChainTurn(chainIdx, isBonus) {
+    const idx = Math.max(0, Math.min(PENTA_FREQS.length - 1, chainIdx - 1));
+    const base = PENTA_FREQS[idx];
+    playMarimba(base, 0.37, 0, isBonus);
+    if (chainIdx > 1) {
+      playMarimba(base * 0.5, 0.15, 0.01, false);
+    }
+    if (isBonus) {
+      playMarimba(base * 1.25, 0.27, 0.045, true);
+      playMarimba(base * 1.5, 0.29, 0.09, true);
+    }
+  }
+
+  function playDestAnticipate(destCol) {
+    if (!audioCtx) return;
+    if (destCol === 0) {
+      playMarimba(440, 0.18, 0);
+      playMarimba(587.33, 0.2, 0.04);
+    } else if (destCol === 1) {
+      playMarimba(783.99, 0.17, 0, true);
+      playMarimba(987.77, 0.18, 0.04, true);
+    } else if (destCol === 2) {
+      playWoodTap(250, 0.22);
+      playMarimba(349.23, 0.18, 0.03);
+    } else {
+      playRippleDrop();
+      playMarimba(880.00, 0.17, 0.055, true);
+    }
+  }
+
+  function playOrbAbsorb(index) {
+    const f = 587.33 * Math.pow(1.06, Math.min(index, 13));
+    playMarimba(f, 0.19, 0, true);
+  }
+
+  function playKeepsakePop() {
+    playMarimba(880.0, 0.22, 0.0, true);
+    playMarimba(1174.66, 0.24, 0.055, true);
+  }
+
+  function playStarLampChime(index) {
+    if (!audioCtx) return;
+    const notes = [1046.5, 1174.66, 1318.51, 1567.98, 1760.0];
+    const f = notes[index % notes.length];
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.14, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0002, t + 0.38);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(t);
+    osc.stop(t + 0.39);
+  }
+
+  function playLandingChord(destCol) {
+    if (destCol === 0) {
+      playMarimba(392.00, 0.25, 0.02);
+      playMarimba(493.88, 0.24, 0.09);
+      playMarimba(587.33, 0.28, 0.16);
+    } else if (destCol === 1) {
+      playMarimba(523.25, 0.25, 0.02, true);
+      playMarimba(659.25, 0.25, 0.09, true);
+      playMarimba(783.99, 0.28, 0.16, true);
+    } else if (destCol === 2) {
+      playWoodTap(190, 0.27);
+      playMarimba(349.23, 0.25, 0.04);
+      playMarimba(440.00, 0.24, 0.12);
+      playMarimba(523.25, 0.26, 0.20);
+    } else {
+      playRippleDrop();
+      playMarimba(440.00, 0.23, 0.03);
+      playMarimba(587.33, 0.25, 0.10, true);
+      playMarimba(880.00, 0.23, 0.19, true);
+    }
+  }
+
+  // A little answering phrase after the destination's own landing chord.
+  function playWishCelebration() {
+    playMarimba(1046.50, 0.20, 0.29, true);
+    playMarimba(1318.51, 0.17, 0.45, true);
+    playMarimba(1567.98, 0.19, 0.57, true);
+    playMarimba(1046.50, 0.22, 0.76);
+    playMarimba(2093.00, 0.14, 0.76, true);
+  }
+
+  function playResetDissolve() {
+    playMarimba(783.99, 0.16, 0.00);
+    playMarimba(659.25, 0.16, 0.06);
+    playMarimba(523.25, 0.18, 0.12);
+    playMarimba(659.25, 0.20, 0.22);
+  }
+
+  // ==================== Color & Math Utilities ====================
+  function clamp(v, min, max) {
+    return v < min ? min : v > max ? max : v;
+  }
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+  function lerpRGB(c1, c2, t) {
+    return [
+      lerp(c1[0], c2[0], t),
+      lerp(c1[1], c2[1], t),
+      lerp(c1[2], c2[2], t)
+    ];
+  }
+  function rgbStr(c, a = 1) {
+    const r = Math.round(c[0]);
+    const g = Math.round(c[1]);
+    const b = Math.round(c[2]);
+    return a >= 0.999 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a.toFixed(3)})`;
+  }
+
+  const PALETTES = {
+    1: {
+      skyTop: [252, 248, 237],
+      skyMid: [246, 238, 220],
+      skyBot: [237, 225, 200],
+      floorTop: [223, 195, 151],
+      floorBot: [196, 162, 115],
+      shadowAlpha: 0.13,
+      glossAlpha: 0.0,
+      nightGlow: 0.0,
+      sunRay: 0.26
+    },
+    2: {
+      skyTop: [255, 249, 224],
+      skyMid: [252, 237, 196],
+      skyBot: [244, 219, 166],
+      floorTop: [231, 199, 147],
+      floorBot: [204, 165, 108],
+      shadowAlpha: 0.18,
+      glossAlpha: 0.85,
+      nightGlow: 0.0,
+      sunRay: 0.34
+    },
+    3: {
+      skyTop: [246, 191, 122],
+      skyMid: [234, 145, 86],
+      skyBot: [200, 104, 72],
+      floorTop: [198, 134, 88],
+      floorBot: [152, 92, 58],
+      shadowAlpha: 0.31,
+      glossAlpha: 0.95,
+      nightGlow: 0.12,
+      sunRay: 0.22
+    },
+    4: {
+      skyTop: [26, 36, 68],
+      skyMid: [38, 52, 92],
+      skyBot: [54, 68, 112],
+      floorTop: [68, 57, 80],
+      floorBot: [46, 38, 58],
+      shadowAlpha: 0.42,
+      glossAlpha: 0.65,
+      nightGlow: 1.0,
+      sunRay: 0.0
+    }
+  };
+
+  const env = {
+    skyTop: [...PALETTES[1].skyTop],
+    skyMid: [...PALETTES[1].skyMid],
+    skyBot: [...PALETTES[1].skyBot],
+    floorTop: [...PALETTES[1].floorTop],
+    floorBot: [...PALETTES[1].floorBot],
+    shadowAlpha: PALETTES[1].shadowAlpha,
+    glossAlpha: PALETTES[1].glossAlpha,
+    nightGlow: PALETTES[1].nightGlow,
+    sunRay: PALETTES[1].sunRay
+  };
+
+  function blendEnvironment(targetStage, rate, dt) {
+    const tgt = PALETTES[targetStage];
+    const k = 1 - Math.exp(-rate * dt);
+    env.skyTop = lerpRGB(env.skyTop, tgt.skyTop, k);
+    env.skyMid = lerpRGB(env.skyMid, tgt.skyMid, k);
+    env.skyBot = lerpRGB(env.skyBot, tgt.skyBot, k);
+    env.floorTop = lerpRGB(env.floorTop, tgt.floorTop, k);
+    env.floorBot = lerpRGB(env.floorBot, tgt.floorBot, k);
+    env.shadowAlpha = lerp(env.shadowAlpha, tgt.shadowAlpha, k);
+    env.glossAlpha = lerp(env.glossAlpha, tgt.glossAlpha, k);
+    env.nightGlow = lerp(env.nightGlow, tgt.nightGlow, k);
+    env.sunRay = lerp(env.sunRay, tgt.sunRay, k);
+  }
+
+  // ==================== Persistent & Round State ====================
+  let gameState = 'STAGE1_WAIT';
+  let globalTime = 0;
+
+  let rungs = [];
+  function createInitialRungs() {
+    rungs = [{
+      leftCol: 1,
+      rightCol: 2,
+      y: INIT_RUNG_Y,
+      isUserDrawn: false,
+      glow: 0,
+      pluckAmp: 0,
+      pluckTime: 0,
+      appearScale: 1,
+      bonusAt: -Infinity
+    }];
+  }
+  createInitialRungs();
+
+  function countUserRungs() {
+    let n = 0;
+    for (let i = 0; i < rungs.length; i++) {
+      if (rungs[i].isUserDrawn) n++;
+    }
+    return n;
+  }
+
+  // Scale the illustration about the sole. Route coordinates stay on the rails.
+  const child = {
+    col: round().start,
+    x: COLS[round().start],
+    footY: TOP_Y,
+    mode: 'vertical',
+    turnTimer: 0,
+    turnDir: 0,
+    activeRung: null,
+    targetCol: round().start,
+    segStartX: COLS[round().start],
+    segStartY: TOP_Y,
+    scarfWave: 0,
+    scarfAmp: 0.25,
+    smileAmount: 0,
+    limbPhase: 0,
+    slideAt: 0,
+    frictionAccum: 0,
+    landTime: 0,
+    landCol: 2,
+    resetAnimT: 0,
+    resetFromX: COLS[round().start],
+    resetFromY: TOP_Y
+  };
+
+  // Accumulation 1: Golden slide trail & large star knot ornaments (per-descent, max 26)
+  let goldenSegments = [];
+  let starKnots = [];
+
+  // Following golden orbs (max 13, spaced 18px behind child)
+  let pathHistory = [];
+  let totalPathDist = 0;
+  let chainCount = 0;
+  let activeOrbs = [];
+
+  // Only the actual route owns the halo, including the pool of light at night.
+  let anticipatedCol = traceAmidaRoute().destCol;
+  let previewPulse = null;
+  // Shared by the two boards. Hiding the watering can never erases its flowers.
+  const destItems = WIDE_BOARD.cols.map(() => ({
+    hopAt: -Infinity, shrinkAt: -Infinity, flashAt: -Infinity, squish: 0,
+    visits: 0, rewardAt: -Infinity
+  }));
+
+  // Accumulation 2: Large, vibrant persistent confetti chips (max 420 across rounds)
+  const CONFETTI_COLORS = [
+    '#FF7B89', '#FFA07A', '#FFC857', '#FFE066', '#F4A261',
+    '#8CE0B1', '#7BD5D4', '#B5A8F5', '#FF9CEE', '#FF8E72'
+  ];
+  let confettiChips = [];
+
+  // Accumulation 3: Dedicated Top Beam Star Lantern Sockets (24 large framed sockets, upgradable to 48 total levels)
+  const NUM_STAR_SOCKETS = 24;
+  const MAX_STAR_LEVELS = 48;
+  const starSockets = [];
+  for (let i = 0; i < NUM_STAR_SOCKETS; i++) {
+    const isRight = i >= 12;
+    const localIdx = isRight ? (i - 12) : i;
+    const sx = isRight
+      ? lerp(678, LW - 54, localIdx / 11)
+      : lerp(54, 516, localIdx / 11);
+    const bayPhase = ((localIdx % 4) + 0.5) / 4;
+    const sag = Math.sin(bayPhase * Math.PI) * 9;
+    starSockets.push({
+      x: sx,
+      y: BEAM_Y + 18 + sag,
+      level: 0, // 0 = unlit frame, 1 = bright golden star lantern, 2 = royal double-halo star lantern
+      glowAge: 0,
+      twinkleOffset: i * 1.19,
+      pulse: 0
+    });
+  }
+  let totalStarLights = 0;
+  let ascendingThreads = [];
+
+  // Stage 1: 45 ambient floating light dust motes
+  const ambientDust = [];
+  for (let i = 0; i < 45; i++) {
+    ambientDust.push({
+      x: Math.random() * LW,
+      y: 58 + Math.random() * (FLOOR_Y - 72),
+      r: 1.5 + Math.random() * 2.2,
+      vx: (Math.random() - 0.5) * 9,
+      vy: -3 - Math.random() * 6,
+      phase: Math.random() * Math.PI * 2,
+      freq: 0.7 + Math.random() * 1.1
+    });
+  }
+
+  // Transient particle systems
+  let frictionParticles = [];
+  let bonusSparks = [];
+  let touchRipples = [];
+  let windRings = [];
+  let rejectFlashes = [];
+
+  let strokeHint = null;
+  let nextHintAt = 0;
+
+  // Drag input state
+  const drag = {
+    pointerId: null,
+    downX: 0,
+    downY: 0,
+    curX: 0,
+    curY: 0,
+    velY: 0,
+    movedDist: 0,
+    onBoardButton: false,
+    isDrawing: false,
+    startCol: -1,
+    startX: 0,
+    startY: 0,
+    rippleAccum: 0
+  };
+
+  // ==================== Path & Chain Helpers ====================
+  function resetPathHistory(x, y) {
+    pathHistory = [{ x, y, dist: 0 }];
+    totalPathDist = 0;
+  }
+
+  function appendPathPoint(x, y) {
+    const last = pathHistory[pathHistory.length - 1];
+    const d = Math.hypot(x - last.x, y - last.y);
+    if (d < 0.05) return;
+    totalPathDist += d;
+    pathHistory.push({ x, y, dist: totalPathDist });
+  }
+
+  function getPointAlongHistory(backDist) {
+    const target = Math.max(0, totalPathDist - backDist);
+    if (pathHistory.length === 0) return { x: child.x, y: child.footY };
+    for (let i = pathHistory.length - 1; i > 0; i--) {
+      const p1 = pathHistory[i];
+      const p0 = pathHistory[i - 1];
+      if (target >= p0.dist) {
+        const span = p1.dist - p0.dist;
+        const t = span > 0.0001 ? (target - p0.dist) / span : 0;
+        return {
+          x: lerp(p0.x, p1.x, t),
+          y: lerp(p0.y, p1.y, t)
+        };
+      }
+    }
+    return { x: pathHistory[0].x, y: pathHistory[0].y };
+  }
+
+  // The moving child, hints and preview all use the same crossing rule.
+  // Rungs are kept in height order. A tie at the feet has already been crossed.
+  function nextRungBelow(col, y) {
+    return rungs.find(r => r.y > y && (r.leftCol === col || r.rightCol === col));
+  }
+
+  function crossRung(col, rung) {
+    if (rung.leftCol === col) return rung.rightCol;
+    if (rung.rightCol === col) return rung.leftCol;
+    return col;
+  }
+
+  function nextVerticalCol() {
+    return child.mode === 'turn_to_horiz' || child.mode === 'horizontal'
+      ? child.targetCol : child.col;
+  }
+
+  function traceAmidaRoute() {
+    let col = nextVerticalCol();
+    let y = child.footY;
+    const waypoints = [{ x: child.x, y, dist: 0 }];
+    function addPoint(x, y) {
+      const last = waypoints[waypoints.length - 1];
+      const step = Math.hypot(x - last.x, y - last.y);
+      if (step > 0) waypoints.push({ x, y, dist: last.dist + step });
+    }
+
+    // A second stroke during a crossing must finish the current crossing first.
+    addPoint(COLS[col], y);
+    let rung;
+    while ((rung = nextRungBelow(col, y))) {
+      y = rung.y;
+      addPoint(COLS[col], y);
+      col = crossRung(col, rung);
+      addPoint(COLS[col], y);
+    }
+    addPoint(COLS[col], BOT_Y);
+    return { waypoints, destCol: col, length: waypoints[waypoints.length - 1].dist };
+  }
+
+  function launchPreviewPulse(route) {
+    // Follow the final rail into the object. Keep the tail visible as it catches up.
+    const length = route.length + 32;
+    const end = { x: COLS[route.destCol], y: BOT_Y + 32, dist: length };
+    previewPulse = {
+      destCol: route.destCol, waypoints: [...route.waypoints, end], length,
+      startedAt: globalTime, duration: clamp(length / 1260, 0.24, 1.05),
+      arrived: false
+    };
+  }
+
+  function updateDestinationOnStroke() {
+    const route = traceAmidaRoute();
+    // A ribbon behind the child or off its path must not announce a false turn.
+    if (route.destCol === anticipatedCol) return;
+    const old = destItems[anticipatedCol];
+    old.hopAt = old.flashAt = -Infinity;
+    old.shrinkAt = globalTime;
+    anticipatedCol = route.destCol;
+    const next = destItems[anticipatedCol];
+    next.shrinkAt = -Infinity;
+    next.hopAt = next.flashAt = globalTime;
+    launchPreviewPulse(route);
+    playDestAnticipate(anticipatedCol);
+  }
+
+  function addStarKnot(x, y) {
+    if (starKnots.length < 26) {
+      starKnots.push({ x, y, age: 0 });
+    }
+  }
+
+  function tossConfetti(x, y, vx, vy, w, h, shape, color, groundY) {
+    confettiChips.push({
+      x, y, vx, vy, w, h, shape, color, groundY,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 7,
+      tiltPhase: Math.random() * Math.PI * 2,
+      tiltSpeed: 4 + Math.random() * 5,
+      swayPhase: Math.random() * Math.PI * 2,
+      swayFreq: 2.2 + Math.random() * 2.2,
+      settled: false
+    });
+  }
+
+  function spawnConfettiFromRung(rung, count, isBonus) {
+    const x1 = COLS[rung.leftCol];
+    const x2 = COLS[rung.rightCol];
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count + (Math.random() - 0.5) * 0.1;
+      const cx = lerp(x1 + 10, x2 - 10, clamp(t, 0.02, 0.98));
+      const cy = rung.y + (Math.random() - 0.5) * 10;
+      const spreadVx = (Math.random() - 0.5) * (isBonus ? 250 : 170);
+      const initVy = -(45 + Math.random() * (isBonus ? 155 : 95));
+
+      // Settle visibly in the rich floor carpet zone (Y = 746..776) right around the destinations
+      let groundY = FLOOR_Y + 3 + Math.random() * 32;
+      for (let c = 0; c < COLS.length; c++) {
+        if (Math.abs(cx - COLS[c]) < 120 && Math.random() < 0.7) {
+          groundY = FLOOR_Y + 1 + Math.random() * 27;
+        }
+      }
+
+      tossConfetti(cx, cy, spreadVx, initVy,
+        11 + Math.random() * 5.5, 7.5 + Math.random() * 3.8,
+        i % 6 === 0 ? 2 : (i % 3 === 0 ? 1 : 0),
+        CONFETTI_COLORS[(Math.random() * CONFETTI_COLORS.length) | 0], groundY);
+    }
+    trimConfettiLimit();
+  }
+
+  // Every landing gets two happy fans. Each actual crossing adds another row.
+  // A fulfilled wish also sends up large gold stars and pink paper hearts.
+  function spawnLandingConfetti(col, turns, wishMet) {
+    const count = 12 + turns * 6 + (wishMet ? 28 : 0);
+    for (let i = 0; i < count; i++) {
+      const side = i % 2 ? 1 : -1;
+      const big = wishMet && i % 3 === 0;
+      const shape = big ? (i % 4 < 2 ? 2 : 3) : (i % 5 < 2 ? 2 : i % 2);
+      const color = big ? (shape === 2 ? '#FFD446' : '#FF6384')
+        : CONFETTI_COLORS[(Math.random() * CONFETTI_COLORS.length) | 0];
+      const size = (big ? 25 : 11) + Math.random() * 6 + Math.min(turns, 6) * 0.85;
+      const rise = 119 + Math.random() * 85 + turns * 4 + (wishMet ? 43 : 0);
+      const spread = 55 + Math.random() * (148 + turns * 6);
+      tossConfetti(COLS[col] + side * (36 + Math.random() * 34), BOT_Y + 19 + Math.random() * 27,
+        side * spread, -rise, size, size * 0.7, shape, color, FLOOR_Y + 3 + Math.random() * 32);
+    }
+    trimConfettiLimit();
+  }
+
+  function trimConfettiLimit() {
+    while (confettiChips.length > 420) {
+      let idx = -1;
+      for (let i = 0; i < confettiChips.length; i++) {
+        if (confettiChips[i].settled) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx === -1) idx = 0;
+      confettiChips.splice(idx, 1);
+    }
+  }
+
+  function spawnBonusSparks(x1, x2, y, count = 32) {
+    for (let i = 0; i < count; i++) {
+      const sx = lerp(x1, x2, Math.random());
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 65 + Math.random() * 200;
+      bonusSparks.push({
+        x: sx,
+        y: y + (Math.random() - 0.5) * 6,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 50,
+        life: 0,
+        maxLife: 0.48 + Math.random() * 0.36,
+        size: 3.4 + Math.random() * 3.8,
+        gold: true
+      });
+    }
+  }
+
+  function upliftSettledConfetti(centerX, radius = 135, strength = 1) {
+    for (let i = 0; i < confettiChips.length; i++) {
+      const ch = confettiChips[i];
+      if (!ch.settled) continue;
+      const dx = ch.x - centerX;
+      const dy = (ch.y - (FLOOR_Y + 14)) * 0.65;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= radius) {
+        const factor = (1 - dist / radius * 0.6) * strength;
+        ch.settled = false;
+        const dir = Math.abs(dx) < 3 ? (Math.random() < 0.5 ? -1 : 1) : Math.sign(dx);
+        ch.vx = dir * (45 + Math.random() * 115) * factor + (Math.random() - 0.5) * 40;
+        ch.vy = -(95 + Math.random() * 145) * factor;
+        ch.spin = (Math.random() - 0.5) * 9;
+        ch.tiltSpeed = 5 + Math.random() * 5;
+        ch.groundY = FLOOR_Y + 2 + Math.random() * 31;
+      }
+    }
+  }
+
+  // ==================== Rung Placement Validation ====================
+  function evaluateRungCandidate(startCol, endX, endY, lineY) {
+    if (gameState !== 'SLIDING') return { valid: false, reason: 'locked' };
+
+    let targetCol = -1;
+    let bestDist = 9999;
+    for (let c = 0; c < COLS.length; c++) {
+      if (c === startCol) continue;
+      const d = Math.abs(endX - COLS[c]);
+      if (d < bestDist) {
+        bestDist = d;
+        targetCol = c;
+      }
+    }
+
+    if (targetCol === -1 || Math.abs(targetCol - startCol) !== 1) {
+      return { valid: false, reason: 'jump', targetCol };
+    }
+    if (Math.abs(endX - COLS[targetCol]) > 54) {
+      return { valid: false, reason: 'farX', targetCol };
+    }
+    if (Math.abs(endY - lineY) > 68) {
+      return { valid: false, reason: 'farY', targetCol };
+    }
+
+    if (!checkLineZoneAllowed(lineY)) return { valid: false, reason: 'zone', targetCol };
+
+    return {
+      valid: true,
+      leftCol: Math.min(startCol, targetCol),
+      rightCol: Math.max(startCol, targetCol),
+      targetCol,
+      y: lineY
+    };
+  }
+
+  function checkLineZoneAllowed(lineY) {
+    if (countUserRungs() >= 12) return false;
+    if (lineY <= TOP_Y + 36 || lineY >= BOT_Y - 28) return false;
+    for (let i = 0; i < rungs.length; i++) {
+      if (Math.abs(lineY - rungs[i].y) <= 24) return false;
+    }
+    // Even the last few pixels ahead of a descending boot can catch it.
+    if (lineY <= child.footY && lineY >= child.footY - 10) return false;
+    return true;
+  }
+
+  // Walk up from the picture as well as down from the child. A wooden rung below
+  // a gap can change which pole leads to the wish. Never hint away from a match.
+  function findStrokeHint() {
+    if (countUserRungs() >= 12 || anticipatedCol === round().goal) return null;
+    const needed = [];
+    needed[rungs.length] = round().goal;
+    for (let i = rungs.length - 1; i >= 0; i--) {
+      needed[i] = crossRung(needed[i + 1], rungs[i]);
+    }
+    let col = nextVerticalCol();
+    let minY = Math.max(TOP_Y + 50, child.footY + 96);
+    let fallback = null;
+    for (let i = 0; i <= rungs.length; i++) {
+      const rung = rungs[i];
+      if (rung && rung.y <= child.footY) continue;
+      const maxY = Math.min(BOT_Y - 64, rung ? rung.y - 42 : BOT_Y);
+      const delta = needed[i] - col;
+      const steps = Math.abs(delta);
+      if (delta && minY <= maxY) {
+        const y = clamp(child.footY + 142, minY, maxY);
+        if (checkLineZoneAllowed(y)) {
+          const hint = { from: col, to: col + Math.sign(delta), y, since: globalTime };
+          if (steps === 1) return hint;
+          // Leave space for another ribbon on the wide board.
+          if (y + 64 * (steps - 1) <= maxY) {
+            if (board === WIDE_BOARD) return hint;
+            if (!fallback) fallback = hint;
+          }
+        }
+      }
+      if (!rung) break;
+      col = crossRung(col, rung);
+      minY = Math.max(minY, rung.y + 42);
+    }
+    return fallback;
+  }
+
+  function updateStrokeHint() {
+    if ((gameState !== 'SLIDING' && gameState !== 'STAGE1_WAIT') ||
+        drag.pointerId !== null || globalTime < nextHintAt) {
+      strokeHint = null;
+      return;
+    }
+    if (!strokeHint || strokeHint.y <= child.footY + 58) {
+      strokeHint = findStrokeHint();
+    }
+  }
+
+  // ==================== Stage Transitions ====================
+  function startSliding() {
+    gameState = 'SLIDING';
+    child.col = round().start;
+    child.x = COLS[child.col];
+    child.footY = TOP_Y;
+    child.mode = 'vertical';
+    child.turnTimer = 0;
+    child.activeRung = null;
+    child.segStartX = child.x;
+    child.segStartY = TOP_Y;
+    child.frictionAccum = 0;
+    child.limbPhase = 0;
+    child.slideAt = globalTime;
+    child.smileAmount = 0.66;
+    child.scarfAmp = 0.88;
+    chainCount = 0;
+    goldenSegments = [];
+    starKnots = [];
+    activeOrbs = [];
+    previewPulse = null;
+    resetPathHistory(child.x, TOP_Y);
+    anticipatedCol = traceAmidaRoute().destCol;
+    playStartSlide();
+  }
+
+  function triggerLanding() {
+    gameState = 'LANDED';
+    drag.isDrawing = false;
+    drag.pointerId = null;
+
+    child.footY = BOT_Y;
+    child.landCol = child.col;
+    child.landTime = 0;
+
+    goldenSegments.push({
+      x1: child.x,
+      y1: child.segStartY,
+      x2: child.x,
+      y2: BOT_Y
+    });
+    appendPathPoint(child.x, BOT_Y);
+
+    anticipatedCol = -1;
+    previewPulse = null;
+
+    const destX = COLS[child.landCol];
+    playLandingChord(child.landCol);
+    const wishMet = child.landCol === round().goal;
+    spawnLandingConfetti(child.landCol, chainCount, wishMet);
+    if (wishMet) playWishCelebration();
+
+    // Prepare trailing golden orbs to absorb every 0.06s
+    const landedOrbs = [];
+    for (let i = 0; i < chainCount; i++) {
+      const pos = getPointAlongHistory(28 + i * 19);
+      landedOrbs.push({
+        startX: pos.x,
+        startY: pos.y,
+        x: pos.x,
+        y: pos.y,
+        delay: i * 0.06,
+        t: 0,
+        dur: 0.24,
+        done: false,
+        index: i
+      });
+    }
+    activeOrbs = landedOrbs;
+
+    if (landedOrbs.length === 0) {
+      windRings.push({ x: destX, y: 748, age: 0, maxAge: 0.65, maxR: 130 });
+      upliftSettledConfetti(destX, 130, 1.0);
+    }
+  }
+
+  function spawnAscendingThread(fromX, fromY, orderIdx) {
+    const levelSlot = (totalStarLights + orderIdx) < MAX_STAR_LEVELS
+      ? (totalStarLights + orderIdx)
+      : ((globalTime * 4 + orderIdx) | 0) % NUM_STAR_SOCKETS;
+    const socketIdx = levelSlot % NUM_STAR_SOCKETS;
+    const sock = starSockets[socketIdx];
+    const ctrlX = lerp(fromX, sock.x, 0.45) + (sock.x >= fromX ? -85 : 85);
+    const ctrlY = lerp(fromY, sock.y, 0.48);
+
+    ascendingThreads.push({
+      x0: fromX,
+      y0: fromY,
+      cx: ctrlX,
+      cy: ctrlY,
+      x1: sock.x,
+      y1: sock.y,
+      t: 0,
+      dur: 0.72,
+      socketIdx,
+      trail: []
+    });
+  }
+
+  function changeBoard() {
+    board = board === SMALL_BOARD ? WIDE_BOARD : SMALL_BOARD;
+    COLS = board.cols;
+    createInitialRungs();
+    playWoodTap(560, 0.18);
+    playStarLampChime(COLS.length - 2);
+  }
+
+  function triggerRoundReset(switchBoard = false) {
+    gameState = 'RESETTING';
+    child.resetAnimT = 0;
+    child.resetFromX = COLS[child.landCol];
+    child.resetFromY = 708;
+    playResetDissolve();
+
+    // Dissolve ONLY user-drawn rungs into light particles (keep Y=526 initial rung)
+    const remaining = [];
+    for (let i = 0; i < rungs.length; i++) {
+      const r = rungs[i];
+      if (!r.isUserDrawn) {
+        r.glow = 0;
+        r.pluckAmp = 0;
+        remaining.push(r);
+      } else {
+        const x1 = COLS[r.leftCol];
+        const x2 = COLS[r.rightCol];
+        for (let k = 0; k < 24; k++) {
+          const px = lerp(x1, x2, (k + Math.random() * 0.8) / 24);
+          bonusSparks.push({
+            x: px,
+            y: r.y + (Math.random() - 0.5) * 6,
+            vx: (Math.random() - 0.5) * 52,
+            vy: -28 - Math.random() * 58,
+            life: 0,
+            maxLife: 0.58 + Math.random() * 0.35,
+            size: 3.0 + Math.random() * 3.0,
+            gold: false
+          });
+        }
+      }
+    }
+    rungs = remaining;
+
+    for (let i = 0; i < starKnots.length; i++) {
+      const sk = starKnots[i];
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2 + 0.4;
+        bonusSparks.push({
+          x: sk.x,
+          y: sk.y,
+          vx: Math.cos(a) * 40,
+          vy: Math.sin(a) * 40 - 15,
+          life: 0,
+          maxLife: 0.48,
+          size: 2.8,
+          gold: true
+        });
+      }
+    }
+    starKnots = [];
+    goldenSegments = [];
+    activeOrbs = [];
+    previewPulse = null;
+    // Dissolve the old route in its own coordinates before moving the poles.
+    board.index = (board.index + 1) % board.rounds.length;
+    if (switchBoard) changeBoard();
+    touchRipples.push({ x: COLS[round().start], y: TOP_Y, age: 0, maxAge: 0.7, maxR: 76 });
+  }
+
+  function finishRoundReset() {
+    gameState = 'STAGE1_WAIT';
+    child.col = child.targetCol = round().start;
+    child.x = COLS[child.col];
+    child.footY = TOP_Y;
+    child.mode = 'vertical';
+    child.activeRung = null;
+    child.turnDir = 0;
+    child.smileAmount = 0;
+    child.scarfAmp = 0.25;
+    chainCount = 0;
+    strokeHint = null;
+    anticipatedCol = traceAmidaRoute().destCol;
+    for (const item of destItems) {
+      item.hopAt = item.flashAt = item.shrinkAt = -Infinity;
+      item.squish = 0;
+    }
+  }
+
+  // ==================== Pointer Event Handling ====================
+  function canSwitchBoard() {
+    return gameState === 'STAGE1_WAIT' || gameState === 'WAIT_RESET';
+  }
+
+  function overBoardButton(pt) {
+    const b = BOARD_BUTTON;
+    return canSwitchBoard() && Math.abs(pt.x - b.x) <= b.halfW && Math.abs(pt.y - b.y) <= b.halfH;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    ensureAudio();
+    if (drag.pointerId !== null || gameState === 'RESETTING' || gameState === 'LANDED') return;
+
+    const pt = toLogical(e.clientX, e.clientY);
+    strokeHint = null;
+    drag.pointerId = e.pointerId;
+    drag.downX = pt.x;
+    drag.downY = pt.y;
+    drag.curX = pt.x;
+    drag.curY = pt.y;
+    drag.velY = 0;
+    drag.movedDist = 0;
+    drag.isDrawing = false;
+    drag.rippleAccum = 0;
+    drag.onBoardButton = overBoardButton(pt);
+    if (drag.onBoardButton) return;
+
+    if (gameState === 'STAGE1_WAIT') {
+      touchRipples.push({ x: pt.x, y: pt.y, age: 0, maxAge: 0.55, maxR: 34 });
+    } else if (gameState === 'SLIDING') {
+      let nearCol = -1;
+      let minDx = 999;
+      for (let c = 0; c < COLS.length; c++) {
+        const dx = Math.abs(pt.x - COLS[c]);
+        if (dx <= 46 && dx < minDx) {
+          minDx = dx;
+          nearCol = c;
+        }
+      }
+      if (nearCol !== -1 && pt.y >= TOP_Y - 14 && pt.y <= BOT_Y + 14) {
+        drag.isDrawing = true;
+        drag.startCol = nearCol;
+        drag.startX = COLS[nearCol];
+        drag.startY = clamp(pt.y, TOP_Y, BOT_Y);
+        playWoodTap(520, 0.11);
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    const pt = toLogical(e.clientX, e.clientY);
+    const step = Math.hypot(pt.x - drag.curX, pt.y - drag.curY);
+    drag.velY = clamp((pt.y - drag.curY) * 1.8, -48, 48);
+    drag.curX = pt.x;
+    drag.curY = pt.y;
+    drag.movedDist = Math.max(drag.movedDist, Math.hypot(pt.x - drag.downX, pt.y - drag.downY));
+
+    if (gameState === 'STAGE1_WAIT' && !drag.onBoardButton) {
+      drag.rippleAccum += step;
+      if (drag.rippleAccum >= 18) {
+        drag.rippleAccum = 0;
+        touchRipples.push({
+          x: pt.x + (Math.random() - 0.5) * 6,
+          y: pt.y + (Math.random() - 0.5) * 6,
+          age: 0,
+          maxAge: 0.52,
+          maxR: 20 + Math.random() * 12
+        });
+        playRippleDrop();
+      }
+    }
+  }, { passive: false });
+
+  function handlePointerRelease(e) {
+    if (e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    const pt = toLogical(e.clientX, e.clientY);
+    nextHintAt = globalTime + 0.35;
+
+    if (drag.onBoardButton) {
+      if (overBoardButton(pt) && drag.movedDist < 42) {
+        if (gameState === 'WAIT_RESET') {
+          triggerRoundReset(true);
+        } else {
+          changeBoard();
+          finishRoundReset();
+        }
+      }
+    } else if (gameState === 'STAGE1_WAIT') {
+      const distToChild = Math.hypot(drag.downX - child.x, drag.downY - WAIT_CENTER_Y);
+      if (drag.movedDist < 18 || (distToChild < CHILD_H * 0.85 && drag.movedDist < 40)) {
+        touchRipples.push({ x: child.x, y: WAIT_CENTER_Y, age: 0, maxAge: 0.65, maxR: 96 });
+        startSliding();
+      }
+    } else if (gameState === 'SLIDING' && drag.isDrawing) {
+      const res = evaluateRungCandidate(drag.startCol, pt.x, pt.y, drag.startY);
+      if (res.valid) {
+        const gap = res.y - child.footY;
+        const nearFoot = child.mode === 'vertical' && gap > 0 && gap <= 42 &&
+          (res.leftCol === child.col || res.rightCol === child.col);
+        const newRung = {
+          leftCol: res.leftCol,
+          rightCol: res.rightCol,
+          y: res.y,
+          isUserDrawn: true,
+          glow: 0.65,
+          pluckAmp: 4,
+          pluckTime: 0,
+          appearScale: 0,
+          drawnNearFoot: nearFoot,
+          drawnAtChain: chainCount,
+          bonusAt: -Infinity
+        };
+        rungs.push(newRung);
+        rungs.sort((a, b) => a.y - b.y);
+        updateDestinationOnStroke();
+        nextHintAt = globalTime + 1.4;
+        playRungSnap();
+      } else if (drag.movedDist > 22) {
+        rejectFlashes.push({
+          x1: drag.startX,
+          y1: drag.startY,
+          x2: pt.x,
+          y2: pt.y,
+          age: 0,
+          maxAge: 0.28
+        });
+        playRungReject();
+      }
+    } else if (gameState === 'WAIT_RESET') {
+      if (drag.movedDist < 40) {
+        triggerRoundReset();
+      }
+    }
+
+    drag.pointerId = null;
+    drag.isDrawing = false;
+    drag.onBoardButton = false;
+  }
+
+  canvas.addEventListener('pointerup', handlePointerRelease, { passive: false });
+  canvas.addEventListener('pointercancel', (e) => {
+    if (e.pointerId !== drag.pointerId) return;
+    drag.pointerId = null;
+    drag.isDrawing = false;
+    drag.onBoardButton = false;
+  });
+
+  // ==================== Simulation Update ====================
+  function getCurrentStageNumber() {
+    if (gameState === 'STAGE1_WAIT' || gameState === 'RESETTING') return 1;
+    if (gameState === 'LANDED' || gameState === 'WAIT_RESET') return 4;
+    if (child.footY < 308) return 2;
+    if (child.footY < INIT_RUNG_Y) return 3;
+    return 4;
+  }
+
+  function getVerticalSpeed() {
+    if (child.footY < 308) return 50;
+    if (child.footY < INIT_RUNG_Y) return 60;
+    return 54;
+  }
+
+  function getHorizontalSpeed() {
+    if (child.footY < 308) return 148;
+    if (child.footY <= INIT_RUNG_Y) return 164;
+    return 152;
+  }
+
+  function spawnFrictionParticle() {
+    const handSide = Math.random() < 0.5 ? -1 : 1;
+    const fromHand = child.mode === 'vertical' && Math.random() < 0.55;
+    const px = child.x + handSide * 6 * CHILD_SCALE + (Math.random() - 0.5) * 4;
+    const py = child.footY - (fromHand ? 32 : 4) * CHILD_SCALE + (Math.random() - 0.5) * 4;
+    frictionParticles.push({
+      x: px,
+      y: py,
+      vx: handSide * (8 + Math.random() * 18),
+      vy: -8 + Math.random() * 18,
+      life: 0,
+      maxLife: 0.9,
+      r: 2.3 + Math.random() * 2.0
+    });
+  }
+
+  function updateChildSliding(dt) {
+    const stg = getCurrentStageNumber();
+    const targetSmile = stg === 3 ? 1.0 : (stg === 4 ? 0.72 : 0.66);
+    const targetScarf = stg === 3 ? 1.0 : (stg === 4 ? 0.72 : 0.78);
+    child.smileAmount = lerp(child.smileAmount, targetSmile, 1 - Math.exp(-4 * dt));
+    child.scarfAmp = lerp(child.scarfAmp, targetScarf, 1 - Math.exp(-4 * dt));
+    child.scarfWave += dt * (stg === 3 ? 12.0 : 8.0);
+    child.limbPhase += dt * (child.mode === 'horizontal' ? 13 : (stg === 3 ? 9.0 : 7.8));
+
+    child.frictionAccum += dt * 8.0;
+    while (child.frictionAccum >= 1.0) {
+      child.frictionAccum -= 1.0;
+      spawnFrictionParticle();
+    }
+
+    if (child.mode === 'vertical') {
+      const spd = getVerticalSpeed();
+      const prevY = child.footY;
+      const nextY = prevY + spd * dt;
+
+      const hitRung = nextRungBelow(child.col, prevY);
+      if (hitRung && hitRung.y <= nextY) {
+        child.footY = hitRung.y;
+        appendPathPoint(child.x, hitRung.y);
+
+        goldenSegments.push({
+          x1: child.x,
+          y1: child.segStartY,
+          x2: child.x,
+          y2: hitRung.y
+        });
+        addStarKnot(child.x, hitRung.y);
+
+        chainCount = Math.min(13, chainCount + 1);
+        const targetCol = crossRung(child.col, hitRung);
+        child.targetCol = targetCol;
+        child.turnDir = targetCol > child.col ? 1 : -1;
+        child.activeRung = hitRung;
+        child.mode = 'turn_to_horiz';
+        child.turnTimer = 0.08;
+
+        // A close stroke earns gold only when this very ribbon turns the child
+        // next. Another turn inserted in between cancels its eligibility.
+        const isBonus = hitRung.isUserDrawn && hitRung.drawnNearFoot &&
+          chainCount === hitRung.drawnAtChain + 1;
+        hitRung.glow = 1.0;
+        hitRung.pluckTime = 0;
+        hitRung.pluckAmp = isBonus ? 32 : 6;
+
+        // Visibly abundant confetti emission: 22 on 1st rung, +10 per chain, 1.5x on close-foot bonus
+        const baseConfetti = 22 + (chainCount - 1) * 10;
+        const confettiCount = isBonus ? Math.round(baseConfetti * 1.5) : baseConfetti;
+        spawnConfettiFromRung(hitRung, confettiCount, isBonus);
+
+        if (isBonus) {
+          hitRung.bonusAt = globalTime;
+          spawnBonusSparks(COLS[hitRung.leftCol], COLS[hitRung.rightCol], hitRung.y, 34);
+          spawnBonusSparks(child.x - 14, child.x + 14, hitRung.y, 14);
+        }
+        playChainTurn(chainCount, isBonus);
+      } else if (nextY >= BOT_Y) {
+        child.footY = BOT_Y;
+        triggerLanding();
+      } else {
+        child.footY = nextY;
+        appendPathPoint(child.x, child.footY);
+      }
+    } else if (child.mode === 'turn_to_horiz') {
+      child.turnTimer -= dt;
+      if (child.activeRung) child.activeRung.glow = 1.0;
+      if (child.turnTimer <= 0) {
+        child.mode = 'horizontal';
+        child.segStartX = child.x;
+      }
+    } else if (child.mode === 'horizontal') {
+      const hSpd = getHorizontalSpeed();
+      const targetX = COLS[child.targetCol];
+      const step = hSpd * dt * child.turnDir;
+      const nextX = child.x + step;
+      if (child.activeRung) child.activeRung.glow = 1.0;
+
+      const reached = (child.turnDir > 0 && nextX >= targetX) || (child.turnDir < 0 && nextX <= targetX);
+      if (reached) {
+        child.x = targetX;
+        appendPathPoint(targetX, child.footY);
+        goldenSegments.push({
+          x1: child.segStartX,
+          y1: child.footY,
+          x2: targetX,
+          y2: child.footY,
+          ribbon: child.activeRung.isUserDrawn,
+          bonus: Number.isFinite(child.activeRung.bonusAt)
+        });
+        addStarKnot(targetX, child.footY);
+
+        child.col = child.targetCol;
+        child.mode = 'turn_to_vert';
+        child.turnTimer = 0.08;
+
+        if (!previewPulse) launchPreviewPulse(traceAmidaRoute());
+      } else {
+        child.x = nextX;
+        appendPathPoint(child.x, child.footY);
+      }
+    } else if (child.mode === 'turn_to_vert') {
+      child.turnTimer -= dt;
+      if (child.turnTimer <= 0) {
+        child.mode = 'vertical';
+        child.segStartY = child.footY;
+        child.turnDir = 0;
+        child.activeRung = null;
+      }
+    }
+  }
+
+  function update(dt) {
+    globalTime += dt;
+
+    const stg = getCurrentStageNumber();
+    const envRate = gameState === 'RESETTING' ? 5.0 : (stg === 4 ? 2.4 : 1.7);
+    blendEnvironment(stg, envRate, dt);
+    drag.velY *= Math.exp(-10 * dt);
+
+    for (let i = 0; i < ambientDust.length; i++) {
+      const m = ambientDust[i];
+      m.x += (m.vx + Math.sin(globalTime * m.freq + m.phase) * 7) * dt;
+      m.y += m.vy * dt;
+      if (m.y < 52) m.y = FLOOR_Y - 12;
+      if (m.x < -10) m.x = LW + 10;
+      if (m.x > LW + 10) m.x = -10;
+    }
+
+    for (let i = 0; i < rungs.length; i++) {
+      const r = rungs[i];
+      r.appearScale = Math.min(1, r.appearScale + dt * 5.5);
+      if (r !== child.activeRung) {
+        r.glow = Math.max(0, r.glow - dt * 1.35);
+      }
+      if (r.pluckAmp > 0.05) {
+        r.pluckTime += dt;
+        r.pluckAmp *= Math.exp(-6.5 * dt);
+      } else {
+        r.pluckAmp = 0;
+      }
+    }
+
+    for (let i = 0; i < starKnots.length; i++) {
+      starKnots[i].age += dt;
+    }
+
+    if (previewPulse) {
+      const p = previewPulse;
+      const afterArrival = globalTime - p.startedAt - p.duration;
+      if (p.destCol !== anticipatedCol || afterArrival >= 0.18) {
+        previewPulse = null;
+      } else if (!p.arrived && afterArrival >= 0) {
+        p.arrived = true;
+        destItems[p.destCol].flashAt = globalTime;
+      }
+    }
+
+    if (gameState === 'SLIDING') {
+      updateChildSliding(dt);
+    } else if (gameState === 'LANDED' || gameState === 'WAIT_RESET') {
+      const previousTime = child.landTime;
+      child.landTime += dt;
+      // The first bounce settles before the new detail appears on this item.
+      if (previousTime < 0.36 && child.landTime >= 0.36) {
+        const item = destItems[child.landCol];
+        item.visits++;
+        item.rewardAt = globalTime;
+        playKeepsakePop();
+      }
+
+      // Plush cushion deep elastic squish (up to 28px visual sink on the larger cushion) & double bounce
+      if (child.landCol === 2) {
+        const t = child.landTime;
+        if (t < 1.28) {
+          const envDecay = Math.exp(-3.0 * t);
+          const wave = Math.sin(t * Math.PI * 3.6);
+          destItems[2].squish = 28 * envDecay * Math.abs(wave) * (wave >= 0 ? 1 : 0.44);
+          if (t < 0.28) {
+            destItems[2].squish = Math.max(destItems[2].squish, 28 * Math.sin((t / 0.28) * Math.PI * 0.85));
+          }
+        } else {
+          destItems[2].squish = lerp(destItems[2].squish, 9, 1 - Math.exp(-5 * dt));
+        }
+      }
+
+      const destX = COLS[child.landCol];
+      const destY = 718;
+      for (let i = 0; i < activeOrbs.length; i++) {
+        const orb = activeOrbs[i];
+        if (orb.done) continue;
+        if (child.landTime >= orb.delay) {
+          orb.t += dt;
+          const u = clamp(orb.t / orb.dur, 0, 1);
+          const ease = u * u * (3 - 2 * u);
+          orb.x = lerp(orb.startX, destX, ease);
+          orb.y = lerp(orb.startY, destY, ease);
+          if (u >= 1) {
+            orb.done = true;
+            playOrbAbsorb(orb.index);
+            windRings.push({ x: destX, y: 748, age: 0, maxAge: 0.6, maxR: 135 });
+            upliftSettledConfetti(destX, 135, 0.78 + Math.min(0.45, orb.index * 0.06));
+            spawnAscendingThread(destX, 710, orb.index);
+          }
+        }
+      }
+
+      if (gameState === 'LANDED' && child.landTime >= 3.2) {
+        gameState = 'WAIT_RESET';
+      }
+    } else if (gameState === 'RESETTING') {
+      child.resetAnimT += dt / 0.54;
+      destItems[2].squish = lerp(destItems[2].squish, 0, 1 - Math.exp(-8 * dt));
+      if (child.resetAnimT >= 1) {
+        finishRoundReset();
+      }
+    }
+
+    updateStrokeHint();
+
+    // Update ascending golden ribbons & top beam star lamps
+    for (let i = ascendingThreads.length - 1; i >= 0; i--) {
+      const th = ascendingThreads[i];
+      th.t += dt / th.dur;
+      const u = clamp(th.t, 0, 1);
+      const inv = 1 - u;
+      const px = inv * inv * th.x0 + 2 * inv * u * th.cx + u * u * th.x1;
+      const py = inv * inv * th.y0 + 2 * inv * u * th.cy + u * u * th.y1;
+      th.trail.push({ x: px, y: py });
+      if (th.trail.length > 16) th.trail.shift();
+
+      if (th.t >= 1) {
+        const sock = starSockets[th.socketIdx];
+        if (sock.level < 2) {
+          sock.level += 1;
+          sock.glowAge = 0;
+          totalStarLights = Math.min(MAX_STAR_LEVELS, totalStarLights + 1);
+        }
+        sock.pulse = 1.0;
+        for (let s = 0; s < 8; s++) {
+          const a = (s / 8) * Math.PI * 2;
+          bonusSparks.push({
+            x: sock.x,
+            y: sock.y,
+            vx: Math.cos(a) * 55,
+            vy: Math.sin(a) * 55,
+            life: 0,
+            maxLife: 0.38,
+            size: 3.0,
+            gold: true
+          });
+        }
+        playStarLampChime(th.socketIdx);
+        ascendingThreads.splice(i, 1);
+      }
+    }
+
+    for (let i = 0; i < NUM_STAR_SOCKETS; i++) {
+      const s = starSockets[i];
+      if (s.level > 0) {
+        s.glowAge += dt;
+        s.pulse = Math.max(0, s.pulse - dt * 2.1);
+      }
+    }
+
+    for (let i = 0; i < confettiChips.length; i++) {
+      const ch = confettiChips[i];
+      if (!ch.settled) {
+        ch.vy += 128 * dt;
+        ch.vy = Math.min(ch.vy, 140);
+        ch.vx *= Math.exp(-2.1 * dt);
+        const flutter = Math.sin(globalTime * ch.swayFreq + ch.swayPhase) * 40;
+        ch.x += (ch.vx + flutter) * dt;
+        ch.y += ch.vy * dt;
+        ch.x = clamp(ch.x, 22, LW - 22);
+        ch.angle += ch.spin * dt;
+        ch.tiltPhase += ch.tiltSpeed * dt;
+
+        if (ch.vy > 0 && ch.y >= ch.groundY) {
+          ch.y = ch.groundY;
+          ch.settled = true;
+          ch.vx = 0;
+          ch.vy = 0;
+        }
+      }
+    }
+
+    for (let i = frictionParticles.length - 1; i >= 0; i--) {
+      const p = frictionParticles[i];
+      p.life += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 28 * dt;
+      if (p.life >= p.maxLife) frictionParticles.splice(i, 1);
+    }
+
+    for (let i = bonusSparks.length - 1; i >= 0; i--) {
+      const sp = bonusSparks[i];
+      sp.life += dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += (sp.gold ? 175 : -22) * dt;
+      sp.vx *= Math.exp(-2.5 * dt);
+      if (sp.life >= sp.maxLife) bonusSparks.splice(i, 1);
+    }
+
+    for (let i = touchRipples.length - 1; i >= 0; i--) {
+      touchRipples[i].age += dt;
+      if (touchRipples[i].age >= touchRipples[i].maxAge) touchRipples.splice(i, 1);
+    }
+    for (let i = windRings.length - 1; i >= 0; i--) {
+      windRings[i].age += dt;
+      if (windRings[i].age >= windRings[i].maxAge) windRings.splice(i, 1);
+    }
+    for (let i = rejectFlashes.length - 1; i >= 0; i--) {
+      rejectFlashes[i].age += dt;
+      if (rejectFlashes[i].age >= rejectFlashes[i].maxAge) rejectFlashes.splice(i, 1);
+    }
+  }
+
+  // ==================== Vector Drawing Helpers ====================
+  function drawHeartShape(x, y, r) {
+    ctx.beginPath();
+    ctx.moveTo(x, y + 0.88 * r);
+    ctx.bezierCurveTo(x - 1.75 * r, y - 0.24 * r, x - 0.72 * r, y - 1.35 * r, x, y - 0.55 * r);
+    ctx.bezierCurveTo(x + 0.72 * r, y - 1.35 * r, x + 1.75 * r, y - 0.24 * r, x, y + 0.88 * r);
+    ctx.closePath();
+  }
+
+  function drawStarShape(x, y, outerR, innerR, points = 5, rot = -Math.PI * 0.5) {
+    ctx.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const r = (i % 2 === 0) ? outerR : innerR;
+      const a = rot + (i * Math.PI) / points;
+      const px = x + Math.cos(a) * r;
+      const py = y + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function drawRoundedRect(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  // ==================== Background & Top Star-Lantern Beam ====================
+  function renderBackground(extLeft, extRight, extTop, extBot) {
+    const skyGrad = ctx.createLinearGradient(0, extTop, 0, FLOOR_Y);
+    skyGrad.addColorStop(0, rgbStr(env.skyTop));
+    skyGrad.addColorStop(0.55, rgbStr(env.skyMid));
+    skyGrad.addColorStop(1, rgbStr(env.skyBot));
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(extLeft, extTop, extRight - extLeft, FLOOR_Y - extTop + 2);
+
+    if (env.sunRay > 0.01) {
+      ctx.save();
+      const rayGrad = ctx.createLinearGradient(120, 0, 760, FLOOR_Y);
+      rayGrad.addColorStop(0, `rgba(255, 252, 236, ${(env.sunRay * 0.55).toFixed(3)})`);
+      rayGrad.addColorStop(1, 'rgba(255, 248, 220, 0)');
+      ctx.fillStyle = rayGrad;
+      ctx.beginPath();
+      ctx.moveTo(50, extTop);
+      ctx.lineTo(450, extTop);
+      ctx.lineTo(840, FLOOR_Y);
+      ctx.lineTo(280, FLOOR_Y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    for (let i = 0; i < ambientDust.length; i++) {
+      const m = ambientDust[i];
+      const pulse = 0.45 + 0.55 * Math.sin(globalTime * 1.9 + m.phase);
+      const alpha = clamp(pulse * (0.7 - env.nightGlow * 0.24), 0.14, 0.88);
+      ctx.fillStyle = env.nightGlow > 0.5
+        ? `rgba(255, 235, 175, ${alpha.toFixed(3)})`
+        : `rgba(255, 253, 242, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Warm wooden floor (Y = 744..834)
+    const floorGrad = ctx.createLinearGradient(0, FLOOR_Y, 0, Math.max(LH, extBot));
+    floorGrad.addColorStop(0, rgbStr(env.floorTop));
+    floorGrad.addColorStop(1, rgbStr(env.floorBot));
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(extLeft, FLOOR_Y, extRight - extLeft, Math.max(LH, extBot) - FLOOR_Y);
+
+    ctx.fillStyle = 'rgba(255, 246, 222, 0.32)';
+    ctx.fillRect(extLeft, FLOOR_Y, extRight - extLeft, 3.5);
+    ctx.fillStyle = 'rgba(70, 42, 18, 0.18)';
+    ctx.fillRect(extLeft, FLOOR_Y + 3.5, extRight - extLeft, 1.5);
+
+    ctx.strokeStyle = 'rgba(85, 52, 24, 0.12)';
+    ctx.lineWidth = 1.5;
+    for (let py = FLOOR_Y + 28; py < LH; py += 28) {
+      ctx.beginPath();
+      ctx.moveTo(extLeft, py);
+      ctx.lineTo(extRight, py);
+      ctx.stroke();
+    }
+
+    // At dusk the pool of lamplight follows the same destination as the halo.
+    const litCol = anticipatedCol >= 0 ? anticipatedCol
+      : (gameState === 'LANDED' || gameState === 'WAIT_RESET' ? child.landCol : -1);
+    if (litCol >= 0 && env.nightGlow > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = env.nightGlow;
+      const lx = COLS[litCol];
+      const g = ctx.createRadialGradient(lx, 720, 16, lx, 720, 215);
+      g.addColorStop(0, 'rgba(255, 216, 138, 0.45)');
+      g.addColorStop(0.5, 'rgba(255, 180, 94, 0.20)');
+      g.addColorStop(1, 'rgba(255, 155, 70, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(lx - 215, 505, 430, 430);
+      ctx.restore();
+    }
+  }
+
+  function renderTopBeamAndStarLamps(extLeft, extRight) {
+    ctx.save();
+
+    // Festoon cords connecting the 24 prominent lantern sockets on left and right wings
+    ctx.strokeStyle = env.nightGlow > 0.4 ? 'rgba(225, 188, 132, 0.78)' : 'rgba(116, 78, 44, 0.68)';
+    ctx.lineWidth = 2.4;
+    for (let wing = 0; wing < 2; wing++) {
+      const start = wing * 12;
+      ctx.beginPath();
+      for (let i = 0; i < 12; i++) {
+        const s = starSockets[start + i];
+        ctx.moveTo(s.x, BEAM_Y + 6);
+        ctx.lineTo(s.x, s.y - 6);
+      }
+      ctx.stroke();
+
+      ctx.beginPath();
+      for (let i = 0; i < 12; i++) {
+        const s = starSockets[start + i];
+        if (i === 0) ctx.moveTo(s.x, s.y - 5);
+        else ctx.lineTo(s.x, s.y - 5);
+      }
+      ctx.stroke();
+    }
+
+    // Prominent wooden decorative beam across top
+    const beamH = 20;
+    const beamTop = BEAM_Y - beamH * 0.5;
+    ctx.fillStyle = `rgba(35, 20, 10, ${(env.shadowAlpha * 0.8).toFixed(3)})`;
+    ctx.fillRect(extLeft, beamTop + 4, extRight - extLeft, beamH);
+
+    const bGrad = ctx.createLinearGradient(0, beamTop, 0, beamTop + beamH);
+    bGrad.addColorStop(0, '#B08052');
+    bGrad.addColorStop(0.4, '#996A3F');
+    bGrad.addColorStop(1, '#754D2B');
+    ctx.fillStyle = bGrad;
+    ctx.fillRect(extLeft, beamTop, extRight - extLeft, beamH);
+
+    ctx.fillStyle = 'rgba(255, 238, 204, 0.3)';
+    ctx.fillRect(extLeft, beamTop + 2, extRight - extLeft, 2.5);
+
+    // Brass brackets aligned with the active poles
+    for (let c = 0; c < COLS.length; c++) {
+      const bx = COLS[c];
+      drawRoundedRect(bx - 18, beamTop - 2, 36, beamH + 4, 5);
+      ctx.fillStyle = '#CFA05E';
+      ctx.fill();
+      ctx.strokeStyle = '#6E4623';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#FFF3C8';
+      ctx.beginPath();
+      ctx.arc(bx - 8, BEAM_Y, 2.6, 0, Math.PI * 2);
+      ctx.arc(bx + 8, BEAM_Y, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 24 Large, Clearly Framed Star-Lantern Sockets (visible empty frames -> bright glowing stars!)
+    for (let i = 0; i < NUM_STAR_SOCKETS; i++) {
+      const s = starSockets[i];
+      if (s.level === 0) {
+        // Unlit lantern holder: distinct wooden/brass star socket so progress is unmistakably readable
+        drawStarShape(s.x, s.y, 10.5, 5.2, 5);
+        ctx.fillStyle = env.nightGlow > 0.4 ? 'rgba(32, 40, 68, 0.72)' : 'rgba(138, 102, 66, 0.25)';
+        ctx.fill();
+        ctx.strokeStyle = env.nightGlow > 0.4 ? 'rgba(175, 148, 108, 0.6)' : 'rgba(128, 88, 52, 0.55)';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255, 245, 220, 0.35)';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const tw = 0.86 + 0.14 * Math.sin(globalTime * 3.8 + s.twinkleOffset);
+        const pop = 1 + s.pulse * 0.55;
+        const isRoyal = s.level >= 2;
+        const haloR = (isRoyal ? 30 : 24) * pop + env.nightGlow * 6;
+
+        const hg = ctx.createRadialGradient(s.x, s.y, 2, s.x, s.y, haloR);
+        hg.addColorStop(0, `rgba(255, 246, 186, ${(0.88 * tw).toFixed(3)})`);
+        hg.addColorStop(0.45, isRoyal
+          ? `rgba(255, 182, 112, ${(0.45 * tw).toFixed(3)})`
+          : `rgba(255, 206, 98, ${(0.40 * tw).toFixed(3)})`);
+        hg.addColorStop(1, 'rgba(255, 180, 70, 0)');
+        ctx.fillStyle = hg;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (isRoyal) {
+          ctx.strokeStyle = `rgba(255, 232, 152, ${(0.75 * tw).toFixed(3)})`;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 15.5 * pop, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        drawStarShape(s.x, s.y, (isRoyal ? 14.5 : 13.0) * pop, (isRoyal ? 6.8 : 6.0) * pop, 5);
+        ctx.fillStyle = isRoyal ? '#FFD05B' : '#FFE066';
+        ctx.fill();
+        ctx.strokeStyle = '#C97E24';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        drawStarShape(s.x, s.y, 7.2 * pop, 3.4 * pop, 5);
+        ctx.fillStyle = '#FFFDF2';
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // A bright head and separate beads, spaced along the actual path even at a corner.
+  function renderPreviewPulse() {
+    const p = previewPulse;
+    if (!p || p.destCol !== anticipatedCol || p.length <= 0) return;
+    const age = globalTime - p.startedAt;
+    const head = p.length * clamp(age / p.duration, 0, 1);
+    const fade = 1 - clamp((age - p.duration) / 0.18, 0, 1);
+    const spacing = clamp(p.length / 30, 9, 18) * fade;
+    let seg = 1;
+    ctx.save();
+    for (let i = 10; i >= 0; i--) {
+      const dist = head - i * spacing;
+      if (dist < 0) continue;
+      while (seg < p.waypoints.length - 1 && dist > p.waypoints[seg].dist) seg++;
+      const a = p.waypoints[seg - 1];
+      const b = p.waypoints[seg];
+      const t = (dist - a.dist) / (b.dist - a.dist);
+      const x = lerp(a.x, b.x, t);
+      const y = lerp(a.y, b.y, t);
+      const strength = 1 - i / 12;
+      const size = i === 0 ? 13 : 2 + 4.5 * strength;
+      ctx.globalAlpha = strength * fade;
+      const light = ctx.createRadialGradient(x, y, 1, x, y, size * 2.45);
+      light.addColorStop(0, '#FFFFE0');
+      light.addColorStop(0.43, '#FFD451');
+      light.addColorStop(1, 'rgba(255, 167, 34, 0)');
+      ctx.fillStyle = light;
+      ctx.fillRect(x - size * 2.5, y - size * 2.5, size * 5, size * 5);
+      if (i % 3 === 0) {
+        drawStarShape(x, y, size * 1.25, size * 0.5, 4, globalTime * 5);
+      } else {
+        ctx.beginPath();
+        ctx.arc(x, y, size, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = '#FFFFF4';
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#E99A27';
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function renderStrokeHint() {
+    if (!strokeHint || drag.pointerId !== null) return;
+    const { from, to, y, since } = strokeHint;
+    const x0 = COLS[from], x1 = COLS[to];
+    const age = globalTime - since;
+    const fade = clamp(age / 0.28, 0, 1) * clamp((y - child.footY - 58) / 26, 0, 1);
+    const phase = (age % 2.25) / 2.25;
+    const u = clamp((phase - 0.12) / 0.66, 0, 1);
+    const tip = lerp(x0, x1, u * u * (3 - 2 * u));
+    const teal = env.nightGlow > 0.45 ? '#7EFFE4' : '#138D91';
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.globalAlpha = fade * (0.44 + 0.09 * Math.sin(age * 3));
+    ctx.setLineDash([8, 13]);
+    ctx.beginPath();
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x1, y);
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#FFFEEC';
+    ctx.stroke();
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = teal;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (const x of [x0, x1]) {
+      const contact = 1 - clamp(Math.abs(tip - x) / 56, 0, 1);
+      ctx.globalAlpha = fade * (0.5 + 0.3 * contact);
+      ctx.beginPath();
+      ctx.arc(x, y, 10 + contact * 5, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FFFEE7';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.strokeStyle = teal;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+
+    // The glint demonstrates the drag from one pole to its neighbour.
+    ctx.globalAlpha = fade * clamp((1 - phase) / 0.16, 0, 1) * 0.84;
+    const light = ctx.createRadialGradient(tip, y, 3, tip, y, 25);
+    light.addColorStop(0, '#FFFDE4');
+    light.addColorStop(0.36, '#A7F6D9');
+    light.addColorStop(1, 'rgba(84, 210, 190, 0)');
+    ctx.fillStyle = light;
+    ctx.fillRect(tip - 25, y - 25, 50, 50);
+    ctx.beginPath();
+    ctx.arc(tip, y, 7.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#FCFFF4';
+    ctx.fill();
+    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = '#219D9A';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // The same cloth follows the finger, snaps taut, and stays tied to both poles.
+  function drawRibbon(x0, y0, x1, y1, bend, glow, bonus = false) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    function seam(offset, width, color) {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0 + offset);
+      ctx.quadraticCurveTo((x0 + x1) / 2, (y0 + y1) / 2 + bend + offset, x1, y1 + offset);
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    }
+    if (glow > 0) {
+      ctx.globalAlpha = 0.58 * glow;
+      seam(0, bonus ? 46 : 32, bonus ? '#FFE87F' : '#A6FFE1');
+      ctx.globalAlpha = 1;
+    }
+    const extra = bonus ? 10 : 0;
+    seam(0, 20 + extra, '#174F60');
+    seam(0, 16 + extra, '#188787');
+    seam(-1.4, 13 + extra, '#2CBBAF');
+    seam(-4 - extra / 2, 6, 'rgba(134, 246, 209, 0.42)');
+    ctx.setLineDash([5.5, 6]);
+    seam(-5.3 - extra / 2, 1.8, '#FFFADE');
+    seam(5.3 + extra / 2, 1.8, '#C4F9D8');
+    ctx.restore();
+  }
+
+  function drawRibbonTie(x, y, side, pop, bonusAge = Infinity) {
+    const gold = Number.isFinite(bonusAge);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(side * pop, pop);
+    ctx.lineJoin = 'round';
+    if (gold) {
+      const r = 35 + 4 * Math.cos(6 * bonusAge) + 25 * Math.exp(-4 * bonusAge);
+      const light = ctx.createRadialGradient(7, 0, 4, 7, 0, r);
+      light.addColorStop(0, '#FFFFED');
+      light.addColorStop(0.42, '#FFE06E');
+      light.addColorStop(1, 'rgba(255, 177, 42, 0)');
+      ctx.fillStyle = light;
+      ctx.fillRect(7 - r, -r, 2 * r, 2 * r);
+    }
+    ctx.strokeStyle = gold ? '#A05814' : '#174F60';
+    ctx.lineWidth = 2;
+    // A forked tail and a folded loop extend outside the pole.
+    ctx.fillStyle = gold ? '#FFA926' : '#1B9E9A';
+    ctx.beginPath();
+    ctx.moveTo(4, -1);
+    ctx.quadraticCurveTo(16, 0, 29, 11);
+    ctx.lineTo(20, 12);
+    ctx.lineTo(20, 19);
+    ctx.quadraticCurveTo(12, 8, 2, 6);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = gold ? '#FFDE59' : '#44CFBB';
+    ctx.beginPath();
+    ctx.moveTo(3, 0);
+    ctx.bezierCurveTo(18, -21, 34, -14, 25, -2);
+    ctx.quadraticCurveTo(18, 5, 3, 4);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = gold ? '#DA791A' : '#126D77';
+    ctx.beginPath();
+    ctx.ellipse(17, -3, 7.8, 2.7, -0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = gold ? '#FFBC33' : '#26B5A8';
+    drawRoundedRect(-11, -8, 22, 16, 5);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = gold ? '#FFF18E' : '#66E0BF';
+    drawRoundedRect(-6, -10, 13, 20, 5);
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#FFF9D8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-2, -6); ctx.lineTo(-2, 2);
+    ctx.moveTo(12, -7); ctx.quadraticCurveTo(19, -13, 23, -9);
+    ctx.stroke();
+    if (gold) {
+      const r = 6 + 2.5 * Math.cos(7 * bonusAge + side);
+      drawStarShape(24, -12, r, r * 0.36, 4, 0.2);
+      ctx.fillStyle = '#FFFFF5';
+      ctx.strokeStyle = '#E89524';
+      ctx.lineWidth = 1.2;
+      ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ==================== Amida Structure, Golden Trail & Star Knots ====================
+  function renderAmidaStructure() {
+    ctx.save();
+    const shOffX = 3.5 + env.shadowAlpha * 6;
+    const shOffY = 4.5 + env.shadowAlpha * 6;
+
+    ctx.strokeStyle = `rgba(48, 28, 12, ${env.shadowAlpha.toFixed(3)})`;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 16;
+    for (let c = 0; c < COLS.length; c++) {
+      ctx.beginPath();
+      ctx.moveTo(COLS[c] + shOffX, TOP_Y + shOffY);
+      ctx.lineTo(COLS[c] + shOffX, BOT_Y + shOffY);
+      ctx.stroke();
+    }
+
+    ctx.lineWidth = 14;
+    for (let i = 0; i < rungs.length; i++) {
+      const r = rungs[i];
+      const x1 = COLS[r.leftCol];
+      const x2 = COLS[r.rightCol];
+      const bend = r.pluckAmp > 0 ? Math.sin(r.pluckTime * 28) * r.pluckAmp : 0;
+      ctx.beginPath();
+      ctx.moveTo(x1 + shOffX, r.y + shOffY);
+      ctx.quadraticCurveTo((x1 + x2) * 0.5 + shOffX, r.y + bend + shOffY, x2 + shOffX, r.y + shOffY);
+      ctx.stroke();
+    }
+
+    // The original wooden rung sits behind the poles.
+    for (let i = 0; i < rungs.length; i++) {
+      const r = rungs[i];
+      if (r.isUserDrawn) continue;
+      const sx1 = COLS[r.leftCol];
+      const sx2 = COLS[r.rightCol];
+      const midX = (sx1 + sx2) * 0.5;
+      const bend = r.pluckAmp > 0 ? Math.sin(r.pluckTime * 28) * r.pluckAmp : 0;
+
+      if (r.glow > 0.01) {
+        ctx.strokeStyle = `rgba(255, 214, 92, ${(r.glow * 0.6).toFixed(3)})`;
+        ctx.lineWidth = 28;
+        ctx.beginPath();
+        ctx.moveTo(sx1, r.y);
+        ctx.quadraticCurveTo(midX, r.y + bend, sx2, r.y);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = '#6E4523';
+      ctx.lineWidth = 16;
+      ctx.beginPath();
+      ctx.moveTo(sx1, r.y);
+      ctx.quadraticCurveTo(midX, r.y + bend, sx2, r.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#A87444';
+      ctx.lineWidth = 12.5;
+      ctx.beginPath();
+      ctx.moveTo(sx1, r.y);
+      ctx.quadraticCurveTo(midX, r.y + bend, sx2, r.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = r.glow > 0.05
+        ? `rgba(255, 246, 182, ${(0.5 + r.glow * 0.5).toFixed(3)})`
+        : 'rgba(255, 238, 204, 0.4)';
+      ctx.lineWidth = 3.8;
+      ctx.beginPath();
+      ctx.moveTo(sx1 + 4, r.y - 2.4);
+      ctx.quadraticCurveTo(midX, r.y + bend - 2.4, sx2 - 4, r.y - 2.4);
+      ctx.stroke();
+    }
+
+    // Thick vertical wooden poles
+    for (let c = 0; c < COLS.length; c++) {
+      const vx = COLS[c];
+      ctx.strokeStyle = '#6A4120';
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.moveTo(vx, TOP_Y);
+      ctx.lineTo(vx, BOT_Y);
+      ctx.stroke();
+
+      const vGrad = ctx.createLinearGradient(vx - 7, 0, vx + 7, 0);
+      vGrad.addColorStop(0, '#96643A');
+      vGrad.addColorStop(0.38, '#C89662');
+      vGrad.addColorStop(0.76, '#B07D4B');
+      vGrad.addColorStop(1, '#84562F');
+      ctx.strokeStyle = vGrad;
+      ctx.lineWidth = 14.5;
+      ctx.beginPath();
+      ctx.moveTo(vx, TOP_Y);
+      ctx.lineTo(vx, BOT_Y);
+      ctx.stroke();
+
+      if (env.glossAlpha > 0.02) {
+        ctx.strokeStyle = `rgba(255, 244, 202, ${(0.52 * env.glossAlpha).toFixed(3)})`;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(vx - 2.6, TOP_Y + 3);
+        ctx.lineTo(vx - 2.6, BOT_Y - 3);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#FFECC4';
+      ctx.beginPath();
+      ctx.arc(vx, TOP_Y, 3.6, 0, Math.PI * 2);
+      ctx.arc(vx, BOT_Y, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // Keep the lowest strokes and their ties visible over a tall pile of sweets.
+  function renderPlayerRoute() {
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const r of rungs) {
+      if (!r.isUserDrawn) continue;
+      const x0 = COLS[r.leftCol], x1 = COLS[r.rightCol];
+      const bend = Math.sin(r.pluckTime * 28) * r.pluckAmp;
+      const bonusAge = globalTime - r.bonusAt;
+      const gold = Number.isFinite(bonusAge);
+      const pop = gold ? 1.24 + 0.38 * Math.sin(Math.min(1, bonusAge / 0.38) * Math.PI)
+        : 0.76 + 0.24 * r.appearScale + 0.35 * Math.sin(Math.PI * r.appearScale);
+      drawRibbon(x0, r.y, x1, r.y, bend, r.glow, gold);
+      drawRibbonTie(x0, r.y, -1, pop, bonusAge);
+      drawRibbonTie(x1, r.y, 1, pop, bonusAge);
+    }
+
+    // Keep the golden thread inside the stitched edges on player-drawn lines.
+    if (goldenSegments.length > 0 || gameState === 'SLIDING') {
+      const drawTrailList = [...goldenSegments];
+      if (gameState === 'SLIDING') {
+        if (child.mode === 'vertical' || child.mode === 'turn_to_horiz') {
+          drawTrailList.push({ x1: child.x, y1: child.segStartY, x2: child.x, y2: child.footY });
+        } else if (child.mode === 'horizontal' || child.mode === 'turn_to_vert') {
+          drawTrailList.push({
+            x1: child.segStartX, y1: child.footY, x2: child.x, y2: child.footY,
+            ribbon: child.activeRung.isUserDrawn,
+            bonus: Number.isFinite(child.activeRung.bonusAt)
+          });
+        }
+      }
+
+      const layers = [
+        ['rgba(255, 210, 75, 0.38)', 26, 14, 42],
+        ['#FFD24C', 15, 8, 18],
+        ['#FFF7C4', 5.5, 3.2, 7.5]
+      ];
+      for (const [color, woodWidth, ribbonWidth, bonusWidth] of layers) {
+        ctx.strokeStyle = color;
+        for (const s of drawTrailList) {
+          ctx.lineWidth = s.bonus ? bonusWidth : (s.ribbon ? ribbonWidth : woodWidth);
+          ctx.beginPath();
+          ctx.moveTo(s.x1, s.y1);
+          ctx.lineTo(s.x2, s.y2);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Large Star Knot Ornaments at every 90-deg corner (diameter 22px)
+    for (let i = 0; i < starKnots.length; i++) {
+      const k = starKnots[i];
+      const pop = k.age < 0.2 ? (0.4 + 0.88 * Math.sin((k.age / 0.2) * Math.PI * 0.75)) : 1.0;
+      const rOut = 11 * pop;
+      const rIn = 5.4 * pop;
+
+      ctx.fillStyle = 'rgba(255, 214, 80, 0.42)';
+      ctx.beginPath();
+      ctx.arc(k.x, k.y, rOut + 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      drawStarShape(k.x, k.y, rOut, rIn, 5);
+      ctx.fillStyle = '#FFBE36';
+      ctx.fill();
+      ctx.strokeStyle = '#8F5219';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFDF0';
+      ctx.beginPath();
+      ctx.arc(k.x, k.y, 3.2 * pop, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    renderStrokeHint();
+
+    // Active drag flexible preview line
+    if (gameState === 'SLIDING' && drag.isDrawing) {
+      const cand = evaluateRungCandidate(drag.startCol, drag.curX, drag.curY, drag.startY);
+      const zoneOk = checkLineZoneAllowed(drag.startY);
+      const endX = cand.valid ? COLS[cand.targetCol] : drag.curX;
+      const endY = cand.valid ? drag.startY : drag.curY;
+      const sag = cand.valid ? 0 : (drag.curY - drag.startY) * 0.35 + drag.velY * 0.55;
+      if (zoneOk) {
+        const dir = endX >= drag.startX ? 1 : -1;
+        drawRibbon(drag.startX, drag.startY, endX, endY, sag, cand.valid ? 0.9 : 0);
+        drawRibbonTie(drag.startX, drag.startY, -dir, 0.92);
+        if (cand.valid) drawRibbonTie(endX, endY, dir, 0.92);
+      } else {
+        ctx.strokeStyle = 'rgba(228, 102, 82, 0.8)';
+        ctx.lineWidth = 13;
+        ctx.beginPath();
+        ctx.moveTo(drag.startX, drag.startY);
+        ctx.quadraticCurveTo((drag.startX + endX) / 2, (drag.startY + endY) / 2 + sag, endX, endY);
+        ctx.stroke();
+      }
+      ctx.fillStyle = !zoneOk ? '#E5735C' : '#FFFBD7';
+      ctx.beginPath();
+      ctx.arc(endX, endY, cand.valid ? 4.5 : 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (let i = 0; i < rejectFlashes.length; i++) {
+      const rf = rejectFlashes[i];
+      const u = rf.age / rf.maxAge;
+      const alpha = (1 - u) * 0.78;
+      const wobble = Math.sin(u * Math.PI * 4) * 15 * (1 - u);
+      ctx.strokeStyle = `rgba(234, 108, 88, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = 10 * (1 - u * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(rf.x1, rf.y1);
+      ctx.quadraticCurveTo((rf.x1 + rf.x2) * 0.5, (rf.y1 + rf.y2) * 0.5 + wobble, lerp(rf.x2, rf.x1, u * 0.65), lerp(rf.y2, rf.y1, u * 0.65));
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // Each detail lives in its destination's own coordinate system.
+  // Pieces are packed by hand, with no empty placeholders between visits.
+  function renderKeepsakes(col, pieces, drawPiece, behind = false) {
+    const item = destItems[col];
+    const count = Math.min(item.visits, pieces.length);
+    const full = item.visits > pieces.length;
+    for (let i = 0; i < count; i++) {
+      const [kind, x, y, angle, size, color] = pieces[i];
+      if ((kind === 'plume') !== behind) continue;
+      const age = globalTime - item.rewardAt - (full ? i * 0.05 : 0);
+      const fresh = i === (item.visits - 1) % pieces.length;
+      // Once every space is filled, grow and decorate one existing piece at
+      // a time. The bounded size keeps the pile and animals inside their lane.
+      const growth = Math.floor((item.visits - 1 - i) / pieces.length);
+      const grownSize = size * (1 + 0.16 * (1 - 0.45 ** growth));
+      const u = clamp(age / 0.44, 0, 1);
+      const bounce = Math.sin(u * Math.PI);
+      const pop = full ? 1 + (fresh ? 0.25 : 0.13) * bounce
+        : (fresh ? 0.18 + 0.82 * Math.min(1, u * 2.3) + 0.24 * bounce : 1);
+      ctx.save();
+      ctx.translate(x, y - (fresh || full ? 5 * bounce : 0));
+      ctx.rotate(angle + (fresh ? 0.3 * Math.sin(u * 2 * Math.PI) * (1 - u) : 0));
+      ctx.scale(grownSize * pop, grownSize * pop);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      drawPiece(kind, color);
+      if (growth > 0) {
+        if (col === 2) {
+          paintHeart(0, kind === 'ball' || kind === 'star' ? 0 : 7, 4.7);
+        } else {
+          const py = kind === 'plume' ? -35 : (kind === 'ribbon' ? 1 : -4);
+          drawStarShape(kind === 'ribbon' ? 0 : 6, py, 5.5, 2.1, 4);
+          ctx.strokeStyle = '#B76617';
+          ctx.fillStyle = growth === 1 ? '#FFDF57' : '#FFFCE0';
+          ctx.lineWidth = 1.1;
+          ctx.fill(); ctx.stroke();
+        }
+      }
+      if (fresh && u < 1) {
+        ctx.globalAlpha = bounce;
+        const cy = kind === 'plume' ? -36 : 0;
+        for (let k = 0; k < 5; k++) {
+          const a = k * Math.PI * 2 / 5 + u * 0.55;
+          const radius = 14 + 15 * u;
+          drawStarShape(Math.cos(a) * radius, cy + Math.sin(a) * radius, 5, 1.8, 4);
+          ctx.fillStyle = '#FFFBE5';
+          ctx.strokeStyle = '#EEA92C';
+          ctx.lineWidth = 1.2;
+          ctx.fill(); ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // ==================== Enlarged, Unmistakable Destination Items ====================
+  function getHopOffset(col) {
+    const d = destItems[col];
+    if (col !== anticipatedCol) {
+      // Both motions pivot on the floor. Cancel any lift on the losing item.
+      const age = globalTime - d.shrinkAt;
+      if (anticipatedCol < 0 || !Number.isFinite(age)) {
+        return { dy: 0, scaleX: 1, scaleY: 1 };
+      }
+      const u = clamp(age / 0.56, 0, 1);
+      const squash = (0.65 + Math.sin(u * Math.PI) * 1.45) * (1 - u) ** 2;
+      return { dy: 0, scaleX: 0.94 - squash * 0.09, scaleY: 0.92 - squash * 0.32 };
+    }
+
+    const u = clamp((globalTime - d.hopAt) / 0.52, 0, 1);
+    const lift = Math.sin(u * Math.PI);
+    const stretch = Math.sin(u * Math.PI * 2);
+    const breath = Math.sin(globalTime * 3.2 + col * 2.1);
+    return {
+      dy: -32 * lift - 3 * Math.max(0, breath),
+      scaleX: 1.04 + 0.025 * breath + lift * 0.07 - stretch * 0.07,
+      scaleY: 1.04 + 0.025 * breath + lift * 0.05 + stretch * 0.10
+    };
+  }
+
+  function renderDestinationLight(col, baseY, hop) {
+    if (col !== anticipatedCol) return;
+    const flash = Math.max(0, 1 - (globalTime - destItems[col].flashAt) / 0.44);
+    const pulse = 0.5 + 0.5 * Math.sin(globalTime * 3.2);
+    const radius = 126 + pulse * 9 + flash * 24;
+    ctx.save();
+    ctx.translate(COLS[col], baseY + hop.dy - 46 * hop.scaleY);
+    const glow = ctx.createRadialGradient(0, 0, 22, 0, 0, radius);
+    glow.addColorStop(0, '#FFFDE0');
+    glow.addColorStop(0.46, 'rgba(255, 237, 128, 0.93)');
+    glow.addColorStop(0.72, 'rgba(255, 184, 43, 0.43)');
+    glow.addColorStop(1, 'rgba(255, 178, 40, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(-radius, -radius, radius * 2, radius * 2);
+
+    // Flank the silhouette so even the wide brim and cushion leave the light visible.
+    ctx.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 5; i++) {
+        const a = -1.02 + i * 0.39;
+        const twinkle = 0.5 + 0.5 * Math.sin(globalTime * 4.8 + i * 2 + side);
+        const x = side * Math.cos(a) * (103 + flash * 13);
+        const y = Math.sin(a) * (85 + flash * 10);
+        ctx.strokeStyle = '#E79923';
+        ctx.lineWidth = 1.6;
+        if (i % 2 === 0) {
+          const r = 5 + twinkle * 5 + flash * 5;
+          drawStarShape(x, y, r, r * 0.38, 4, 0.08 * side);
+          ctx.fillStyle = '#FFFDE5';
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          const len = 0.08 + twinkle * 0.05 + flash * 0.08;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x * (1 + len), y * (1 + len));
+          ctx.lineWidth = 6;
+          ctx.stroke();
+          ctx.strokeStyle = '#FFFBD7';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  const DEST_BASE_Y = 758;
+
+  function landedAt(col) {
+    return (gameState === 'LANDED' || gameState === 'WAIT_RESET') && child.landCol === col;
+  }
+
+  // The bubble borrows the very same artwork, in local coordinates, without
+  // lighting a second destination or copying any of its reaction animations.
+  function placeDestination(col, picture, shadowW, shadowH) {
+    if (picture) return;
+    const cx = COLS[col];
+    const hop = getHopOffset(col);
+    ctx.fillStyle = rgbStr([38, 22, 10], env.shadowAlpha + (col === 2 ? 0.11 : 0.1));
+    ctx.beginPath();
+    ctx.ellipse(cx, DEST_BASE_Y + 2, shadowW, shadowH, 0, 0, Math.PI * 2);
+    ctx.fill();
+    renderDestinationLight(col, DEST_BASE_Y, hop);
+    ctx.translate(cx, DEST_BASE_Y + hop.dy);
+    ctx.scale(hop.scaleX, hop.scaleY);
+  }
+
+  // The first three visits tie a bow, pin a flower and invite a ladybug.
+  const HAT_TRIMS = [
+    ['ribbon',  -32, -14, -0.18, 1.20, '#FB6477'],
+    ['flower',   31, -15,  0.15, 1.10, '#FF95B4'],
+    ['ladybug',   0, -39,  0.46, 1.05, '#F3423D'],
+    ['plume',   -34,  -7, -0.56, 1.02, '#21B7AC'],
+    ['star',      0, -11,  0.18, 0.91, '#FFE370'],
+    ['plume',   -34,  -8, -0.10, 1.16, '#8977DE'],
+    ['flower',  -47, -30, -0.22, 0.74, '#FFAC43'],
+    ['plume',    34,  -6,  0.68, 0.86, '#63B5DF'],
+    ['flower',   45, -31,  0.30, 0.78, '#8FDCBE'],
+    ['star',     24, -39,  0.22, 0.87, '#FFDE5B']
+  ];
+
+  function drawHatTrim(kind, color) {
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#6E4129';
+    ctx.lineWidth = 1.9;
+    if (kind === 'ribbon') {
+      ctx.strokeStyle = '#78222B';
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side, 1);
+        ctx.beginPath();
+        ctx.moveTo(1, 4); ctx.lineTo(11, 19); ctx.lineTo(13, 13); ctx.lineTo(18, 14);
+        ctx.lineTo(5, 1); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(24, -21, 25, 17, 1, 4);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = '#FFBDC6';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(6, -2); ctx.quadraticCurveTo(13, -7, 15, -3);
+        ctx.stroke();
+        ctx.restore();
+      }
+      drawRoundedRect(-5.5, -5, 11, 12, 4);
+      ctx.fillStyle = '#FFD55C';
+      ctx.fill(); ctx.stroke();
+    } else if (kind === 'ladybug') {
+      ctx.rotate(0.12 * Math.sin(globalTime * 2.7));
+      ctx.strokeStyle = '#432630';
+      ctx.fillStyle = '#432630';
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(2 * side, -9);
+        ctx.quadraticCurveTo(3 * side, -17, 8 * side, -17);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(8 * side, -17, 1.6, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.ellipse(0, -8, 7.2, 6.4, 0, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, 11.7, 11, 0, 0, 2 * Math.PI);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, -8); ctx.lineTo(0, 12); ctx.stroke();
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = '#412631';
+        for (const [x, y] of [[4, -4], [7, 2], [4, 7]]) {
+          ctx.beginPath();
+          ctx.arc(side * x, y, 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#FFFEED';
+        ctx.beginPath();
+        ctx.arc(2.8 * side, -11, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return;
+    } else if (kind === 'plume') {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(-8, -9, -13, -19, -10, -30);
+      ctx.lineTo(-5, -26);
+      ctx.lineTo(-9, -34);
+      ctx.quadraticCurveTo(-6, -44, 3, -51);
+      ctx.quadraticCurveTo(14, -39, 10, -25);
+      ctx.lineTo(5, -19);
+      ctx.lineTo(10, -21);
+      ctx.quadraticCurveTo(8, -9, 0, 0);
+      ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = '#FFFADC';
+      ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      ctx.moveTo(0, 1); ctx.quadraticCurveTo(-4, -24, 3, -45);
+      ctx.moveTo(-1, -20); ctx.lineTo(-6, -25);
+      ctx.moveTo(1, -31); ctx.lineTo(6, -36);
+      ctx.stroke();
+    } else if (kind === 'flower') {
+      for (let k = 0; k < 6; k++) {
+        ctx.rotate(Math.PI / 3);
+        ctx.beginPath();
+        ctx.ellipse(0, -7.5, 5.2, 6.6, 0, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      }
+      ctx.fillStyle = '#FFDF65';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+    } else {
+      drawStarShape(0, 0, 11, 6.4);
+      ctx.fill(); ctx.stroke();
+    }
+    ctx.fillStyle = '#FFFFED';
+    ctx.beginPath();
+    ctx.arc(-1.5, kind === 'plume' ? -37 : -2, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function renderLeftHat(picture = false) {
+    const landedHere = !picture && landedAt(0);
+    ctx.save();
+    placeDestination(0, picture, 82, 13);
+
+    let brimLift = 0;
+    let hatDropY = 0;
+    if (landedHere) {
+      const t = child.landTime;
+      if (t < 0.28) {
+        hatDropY = Math.sin((t / 0.28) * Math.PI) * 7;
+      }
+      if (t > 0.98) {
+        const u = clamp((t - 0.98) / 0.45, 0, 1);
+        brimLift = u * u * (3 - 2 * u) * 21;
+      }
+
+      // Enlarged child's lower tunic, legs, and big boots peeking out underneath the oversized hat!
+      ctx.save();
+      ctx.scale(CHILD_SCALE, CHILD_SCALE);
+      const wiggle = Math.sin(t * 9) * 2.2;
+      ctx.fillStyle = '#3E88AD';
+      ctx.strokeStyle = '#26536B';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-19, -20);
+      ctx.lineTo(19, -20);
+      ctx.lineTo(23, -12);
+      ctx.quadraticCurveTo(0, -9, -23, -12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Legs & boots
+      ctx.fillStyle = '#FAD7B4';
+      ctx.fillRect(-14 + wiggle * 0.4, -12, 8, 8);
+      ctx.fillRect(6 - wiggle * 0.4, -12, 8, 8);
+
+      ctx.fillStyle = '#7A472A';
+      ctx.strokeStyle = '#4A2916';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(-11 + wiggle * 0.5, -2.5, 9.5, 5.5, -0.08, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(11 - wiggle * 0.5, -2.5, 9.5, 5.5, 0.08, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(0, hatDropY - (landedHere ? 10 : 0));
+
+    // 1. Wide Sweeping Brim Underside (tilted slightly open toward viewer so you see inside the hat!)
+    const underBrimGrad = ctx.createLinearGradient(0, -34 - brimLift, 0, 4);
+    underBrimGrad.addColorStop(0, '#D49B4B');
+    underBrimGrad.addColorStop(1, '#EAA54E');
+    ctx.fillStyle = underBrimGrad;
+    ctx.strokeStyle = '#6E421C';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-84, -14);
+    ctx.bezierCurveTo(-72, -32 - brimLift, 72, -32 - brimLift, 84, -14);
+    ctx.bezierCurveTo(78, 5 - brimLift * 0.25, -78, 5 - brimLift * 0.25, -84, -14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Woven concentric straw rings on the brim underside
+    ctx.strokeStyle = 'rgba(110, 66, 28, 0.24)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, -13 - brimLift * 0.45, 65, 12, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, -14 - brimLift * 0.5, 51, 9.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 2. Clear Dark Hollow Wearable Head-Opening Cavity inside the brim!
+    ctx.fillStyle = '#4F2D14';
+    ctx.beginPath();
+    ctx.ellipse(0, -15 - brimLift * 0.45, 38, 10.5 + brimLift * 0.46, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#381E0B';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // If child landed here and lifted the brim, draw big sparkling face peeking out from inside the hollow opening!
+    if (landedHere && brimLift > 1.5) {
+      ctx.save();
+      ctx.translate(0, -15 - brimLift * 0.42);
+      ctx.scale(CHILD_SCALE, CHILD_SCALE);
+      ctx.fillStyle = '#FAD8B6';
+      ctx.strokeStyle = '#5E3921';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 22, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      const blink = (Math.sin(child.landTime * 3.1) > 0.96) ? 0.2 : 1;
+      ctx.fillStyle = '#362013';
+      ctx.beginPath();
+      ctx.ellipse(-8.5, -2.5, 3.6, 4.0 * blink, 0, 0, Math.PI * 2);
+      ctx.ellipse(8.5, -2.5, 3.6, 4.0 * blink, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (blink > 0.5) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(-9.7, -3.9, 1.5, 0, Math.PI * 2);
+        ctx.arc(7.3, -3.9, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Rosy cheeks & beaming smile
+      ctx.fillStyle = 'rgba(244, 120, 108, 0.65)';
+      ctx.beginPath();
+      ctx.arc(-14.5, 2, 3.8, 0, Math.PI * 2);
+      ctx.arc(14.5, 2, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#8C4332';
+      ctx.lineWidth = 2.1;
+      ctx.beginPath();
+      ctx.arc(0, 2, 5.2, 0.15, Math.PI - 0.15);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Tall, Bright Straw-Gold Rounded Crown (帽子の山) rising unmistakably above the brim!
+    const crownTopY = -94 - brimLift * 0.35;
+    const crownBaseY = -28 - brimLift * 0.68;
+    const crownGrad = ctx.createLinearGradient(-42, crownTopY, 44, crownBaseY);
+    crownGrad.addColorStop(0, '#FFF2BE');
+    crownGrad.addColorStop(0.45, '#F6CE76');
+    crownGrad.addColorStop(1, '#DDA346');
+    ctx.fillStyle = crownGrad;
+    ctx.strokeStyle = '#6E421C';
+    ctx.lineWidth = 2.7;
+
+    ctx.beginPath();
+    ctx.moveTo(-43, crownBaseY);
+    ctx.bezierCurveTo(-44, crownTopY + 14, -25, crownTopY, 0, crownTopY);
+    ctx.bezierCurveTo(25, crownTopY, 44, crownTopY + 14, 43, crownBaseY);
+    ctx.quadraticCurveTo(0, crownBaseY - 8, -43, crownBaseY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Crown top pinch dimple & woven straw texture arcs
+    ctx.strokeStyle = 'rgba(130, 80, 30, 0.28)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-18, crownTopY + 8);
+    ctx.quadraticCurveTo(0, crownTopY + 14, 18, crownTopY + 8);
+    ctx.stroke();
+    for (let s = 1; s <= 3; s++) {
+      const sy = lerp(crownTopY + 18, crownBaseY - 16, s / 3.4);
+      const sw = lerp(31, 41, s / 3.4);
+      ctx.beginPath();
+      ctx.moveTo(-sw, sy);
+      ctx.quadraticCurveTo(0, sy - 6, sw, sy);
+      ctx.stroke();
+    }
+
+    // 4. The plain coral band holds the growing collection of ornaments.
+    ctx.save();
+    ctx.translate(0, crownBaseY);
+    if (!picture) renderKeepsakes(0, HAT_TRIMS, drawHatTrim, true);
+    ctx.restore();
+
+    const bandH = 14;
+    ctx.fillStyle = '#E64858';
+    ctx.strokeStyle = '#78222B';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-43.5, crownBaseY - bandH);
+    ctx.quadraticCurveTo(0, crownBaseY - bandH - 8, 43.5, crownBaseY - bandH);
+    ctx.lineTo(44, crownBaseY + 1);
+    ctx.quadraticCurveTo(0, crownBaseY - 7, -44, crownBaseY + 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 5. Sweeping Wide Upper Brim Crest (bright golden straw wave framing the crown)
+    const upperBrimGrad = ctx.createLinearGradient(-84, -36, 84, -12);
+    upperBrimGrad.addColorStop(0, '#FFEAA3');
+    upperBrimGrad.addColorStop(0.5, '#F8D47C');
+    upperBrimGrad.addColorStop(1, '#E2AA4C');
+    ctx.fillStyle = upperBrimGrad;
+    ctx.strokeStyle = '#6E421C';
+    ctx.lineWidth = 2.6;
+
+    ctx.beginPath();
+    ctx.moveTo(-84, -14);
+    ctx.bezierCurveTo(-68, -40 - brimLift * 0.95, 68, -40 - brimLift * 0.95, 84, -14);
+    ctx.bezierCurveTo(64, -27 - brimLift * 0.92, -64, -27 - brimLift * 0.92, -84, -14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(0, crownBaseY);
+    if (!picture) renderKeepsakes(0, HAT_TRIMS, drawHatTrim);
+    ctx.restore();
+
+    // Child's two clear hands gripping and lifting the wide brim!
+    if (landedHere && brimLift > 1.5) {
+      ctx.fillStyle = '#FAD7B4';
+      ctx.strokeStyle = '#5E3921';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(-34, -26 - brimLift * 0.78, 6.2 * CHILD_SCALE, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(34, -26 - brimLift * 0.78, 6.2 * CHILD_SCALE, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // The first tower grows straight up from the madeleine. Two smaller stacks
+  // grow beside it, leaving a place for a strawberry right on top.
+  const SWEET_PILE = [
+    ['macaron', -2, -99, -0.06, 1.24, '#F5779F'],
+    ['macaron',  1,-117,  0.07, 1.17, '#53C5B6'],
+    ['macaron', -1,-134, -0.04, 1.10, '#AC85DA'],
+    ['macaron', 35, -86,  0.15, 1.10, '#FFB557'],
+    ['macaron', 33,-103,  0.04, 1.06, '#8DBFDE'],
+    ['berry',   31,-120,  0.22, 1.02, '#F15161'],
+    ['macaron',-37, -86, -0.18, 1.09, '#A5CE65'],
+    ['macaron',-35,-103, -0.05, 1.06, '#F894B4'],
+    ['berry',  -32,-120, -0.26, 1.02, '#F66A61'],
+    ['berry',    1,-151, -0.09, 1.10, '#EB425B']
+  ];
+
+  function drawExtraSweet(kind, color) {
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#783C2C';
+    ctx.fillStyle = color;
+    if (kind === 'macaron') {
+      drawRoundedRect(-14, -9.5, 28, 19, 9.5);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#FFF6CE';
+      drawRoundedRect(-14.4, -2, 28.8, 5.3, 2.6);
+      ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,241,0.85)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-8, -5.2); ctx.quadraticCurveTo(-5, -7.6, 0, -6.8);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(0, 12);
+      ctx.bezierCurveTo(-18, 4, -14, -14, 0, -9);
+      ctx.bezierCurveTo(14, -14, 18, 4, 0, 12);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#68B464';
+      ctx.strokeStyle = '#40613D';
+      ctx.beginPath();
+      ctx.moveTo(-9, -12); ctx.lineTo(-3, -11); ctx.lineTo(0, -16);
+      ctx.lineTo(3, -11); ctx.lineTo(9, -12); ctx.lineTo(4, -7);
+      ctx.lineTo(0, -5); ctx.lineTo(-4, -7);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#FFF0AE';
+      for (const [x, y] of [[-6, -2], [0, -1], [6, -2], [-3, 4], [3, 4]]) {
+        ctx.beginPath();
+        ctx.ellipse(x, y, 1.1, 1.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function renderCenterSweets(picture = false) {
+    ctx.save();
+    placeDestination(1, picture, 66, 11.5);
+
+    // Back inner rim of ceramic compote bowl (width 136px => radius 68px)
+    ctx.fillStyle = '#D9EDF5';
+    ctx.strokeStyle = '#3E6073';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(0, -46, 67, 14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 1. Baked Sweet 1 (Top-center large golden shell Madeleine)
+    ctx.save();
+    ctx.translate(-2, -72);
+    ctx.rotate(-0.1);
+    const madGrad = ctx.createLinearGradient(0, -22, 0, 15);
+    madGrad.addColorStop(0, '#FFE08C');
+    madGrad.addColorStop(0.55, '#F2B24C');
+    madGrad.addColorStop(1, '#C77A26');
+    ctx.fillStyle = madGrad;
+    ctx.strokeStyle = '#6E3E12';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, Math.PI, Math.PI * 2);
+    ctx.quadraticCurveTo(21, 15, 0, 15);
+    ctx.quadraticCurveTo(-21, 15, -22, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 248, 210, 0.65)';
+    ctx.lineWidth = 1.7;
+    for (let r = -12; r <= 12; r += 6) {
+      ctx.beginPath();
+      ctx.moveTo(r * 0.4, 11);
+      ctx.lineTo(r * 1.15, -16);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 2. Baked Sweet 2 (Mid-left chunky Chocolate-Chip Cookie)
+    ctx.save();
+    ctx.translate(-34, -60);
+    ctx.rotate(-0.24);
+    ctx.fillStyle = '#EAA956';
+    ctx.strokeStyle = '#6E3E12';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 19.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#5A3118';
+    const chips = [[-7, -6], [6, -5], [0, 3], [-8, 5], [7, 6], [-1, -11]];
+    for (let i = 0; i < chips.length; i++) {
+      ctx.beginPath();
+      ctx.arc(chips[i][0], chips[i][1], 2.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 3. Baked Sweet 3 (Mid-right Strawberry Cream Tartlet)
+    ctx.save();
+    ctx.translate(33, -60);
+    ctx.rotate(0.22);
+    ctx.fillStyle = '#E6A14B';
+    ctx.strokeStyle = '#6E3E12';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Whipped cream swirl & red berry
+    ctx.fillStyle = '#FFFDF7';
+    ctx.beginPath();
+    ctx.arc(0, -1, 12.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#E84355';
+    ctx.beginPath();
+    ctx.arc(0, -2, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(-2, -4, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    if (!picture) renderKeepsakes(1, SWEET_PILE, drawExtraSweet);
+
+    // 4. Wrapped Candy 1 (Front-left large Berry-Pink Striped Candy)
+    ctx.save();
+    ctx.translate(-19, -47);
+    ctx.rotate(0.15);
+    ctx.fillStyle = '#F25E7A';
+    ctx.strokeStyle = '#732133';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-11, 0); ctx.lineTo(-23, -8); ctx.lineTo(-20, 0); ctx.lineTo(-23, 8); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(11, 0); ctx.lineTo(23, -8); ctx.lineTo(20, 0); ctx.lineTo(23, 8); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13.5, 9.8, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-5, -8); ctx.lineTo(-2, 8);
+    ctx.moveTo(3, -8);  ctx.lineTo(6, 8);
+    ctx.stroke();
+    ctx.restore();
+
+    // 5. Wrapped Candy 2 (Front-right large Mint-Turquoise Striped Candy)
+    ctx.save();
+    ctx.translate(21, -47);
+    ctx.rotate(-0.16);
+    ctx.fillStyle = '#4EC4B8';
+    ctx.strokeStyle = '#1E5E57';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-11, 0); ctx.lineTo(-23, -8); ctx.lineTo(-20, 0); ctx.lineTo(-23, 8); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(11, 0); ctx.lineTo(23, -8); ctx.lineTo(20, 0); ctx.lineTo(23, 8); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 13.5, 9.8, 0, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#FFF3B0';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-5, -8); ctx.lineTo(-2, 8);
+    ctx.moveTo(3, -8);  ctx.lineTo(6, 8);
+    ctx.stroke();
+    ctx.restore();
+
+    // Pedestal Ceramic Compote Bowl Front Body (sky-blue & cream contrast)
+    const bowlGrad = ctx.createLinearGradient(0, -48, 0, 0);
+    bowlGrad.addColorStop(0, '#FFFFFF');
+    bowlGrad.addColorStop(0.28, '#B8E0F0');
+    bowlGrad.addColorStop(0.75, '#82BDD6');
+    bowlGrad.addColorStop(1, '#669FB8');
+    ctx.fillStyle = bowlGrad;
+    ctx.strokeStyle = '#385A6E';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-67, -46);
+    ctx.bezierCurveTo(-63, -15, -30, -11, -18, -10);
+    ctx.lineTo(-29, 0);
+    ctx.lineTo(29, 0);
+    ctx.lineTo(18, -10);
+    ctx.bezierCurveTo(30, -11, 63, -15, 67, -46);
+    ctx.quadraticCurveTo(0, -34, -67, -46);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Gold/Coral scalloped garland trim on bowl front
+    ctx.strokeStyle = '#FFFDF5';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-56, -31);
+    ctx.quadraticCurveTo(0, -21, 56, -31);
+    ctx.stroke();
+
+    ctx.restore();
+
+    if (!picture && landedAt(1)) {
+      renderSeatedMunchingChild(COLS[1] - 94, DEST_BASE_Y - 1, child.landTime);
+    }
+  }
+
+  // The cat curls up opposite the teddy. The little bird perches between its ears.
+  const CUSHION_TOYS = [
+    ['bear',    95, -13,  0.08, 1.22, '#E5A360'],
+    ['cat',    -96, -13, -0.04, 1.17, '#F8B466'],
+    ['bird',    97, -56, -0.08, 1.13, '#69C9ED'],
+    ['bunny',  -56,  15, -0.17, 1.02, '#FFE6D0'],
+    ['star',    55,  16,  0.32, 1.06, '#FFCF5C'],
+    ['ball',  -108,  27, -0.45, 1.06, '#52B9BE'],
+    ['bear',    -9,  23,  0.13, 0.94, '#A7DBD0'],
+    ['ball',   102,  27,  0.67, 1.05, '#F47690'],
+    ['bunny',   27,  39,  0.13, 0.93, '#F4BACC'],
+    ['star',   -67,  48, -0.26, 0.92, '#BAA1EE']
+  ];
+
+  function drawCushionToy(kind, color) {
+    const outline = '#663E32';
+    function oval(x, y, rx, ry, a, fill, lined = true) {
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx, ry, a, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (lined) {
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+    }
+    if (kind !== 'bird') oval(1, 15, 16, 4.5, 0, 'rgba(45, 22, 20, 0.24)', false);
+    if (kind === 'cat') {
+      const swish = 3.5 * Math.sin(globalTime * 3);
+      for (const [width, ink] of [[10, outline], [6.4, color]]) {
+        ctx.beginPath();
+        ctx.moveTo(-8, 12);
+        ctx.bezierCurveTo(-28, 19, -33 + swish, 1, -25 + swish, -6);
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = width;
+        ctx.stroke();
+      }
+      oval(0, 6, 14, 13, 0, color);
+      oval(0, 8, 8, 9, 0, '#FFEFCE', false);
+      for (const side of [-1, 1]) {
+        oval(8 * side, 16, 6.5, 4.5, 0, '#FFF1D3');
+        ctx.beginPath();
+        ctx.moveTo(16 * side, -11); ctx.lineTo(15 * side, -29);
+        ctx.lineTo(2 * side, -20); ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#F18E82';
+        ctx.beginPath();
+        ctx.moveTo(13 * side, -15); ctx.lineTo(13 * side, -25); ctx.lineTo(6 * side, -19);
+        ctx.fill();
+      }
+      oval(0, -9, 17, 13.5, 0, color);
+      for (const side of [-1, 1]) {
+        oval(4.4 * side, -19, 1.8, 3.3, side * 0.26, '#BD6934', false);
+        oval(3.8 * side, -4.5, 5.8, 4.3, 0, '#FFF2DB', false);
+        const blink = Math.sin(globalTime * 2.3 + 0.7) > 0.98;
+        oval(7.1 * side, -10, 2.1, blink ? 0.45 : 2.8, 0, '#412619', false);
+        ctx.strokeStyle = outline;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(12 * side, -6); ctx.lineTo(21 * side, -8);
+        ctx.moveTo(12 * side, -4); ctx.lineTo(20 * side, -2);
+        ctx.moveTo(0, -5); ctx.quadraticCurveTo(2.5 * side, -1, 5 * side, -4);
+        ctx.stroke();
+      }
+      oval(0, -6.4, 2.3, 1.6, 0, '#9E453A', false);
+    } else if (kind === 'bird') {
+      const hop = Math.max(0, Math.sin(globalTime * 3.8)) ** 6;
+      ctx.translate(0, -6 * hop);
+      ctx.strokeStyle = '#AC631B';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (const x of [-5, 4]) {
+        ctx.moveTo(x, 10); ctx.lineTo(x, 16); ctx.lineTo(x - 4, 16);
+      }
+      ctx.stroke();
+      oval(13, -1, 9, 4, -0.42, '#3F95C3');
+      oval(-1, 1, 14, 12, 0, color);
+      oval(-4, 5, 9, 7, 0, '#FFF5C8', false);
+      oval(-5, -7, 11, 10, 0, color);
+      oval(7, 2, 8.6, 5.6, 0.42 - hop * 0.92, '#3D9ECC');
+      ctx.beginPath();
+      ctx.moveTo(-14, -8); ctx.lineTo(-24, -4); ctx.lineTo(-14, -1);
+      ctx.closePath();
+      ctx.fillStyle = '#FFB234';
+      ctx.fill(); ctx.stroke();
+      oval(-8, -9, 2.7, 3, 0, '#352C32', false);
+      oval(-8.7, -10, 1, 1, 0, '#FFFFFF', false);
+      oval(-5, -4, 3, 1.8, 0, '#FF9991', false);
+    } else if (kind === 'star') {
+      drawStarShape(0, 0, 20, 12.5);
+      ctx.fillStyle = color;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 2.1;
+      ctx.fill(); ctx.stroke();
+      drawStarShape(0, 0, 14.7, 9.4);
+      ctx.setLineDash([2.4, 3.4]);
+      ctx.strokeStyle = '#FFF9DD';
+      ctx.lineWidth = 1.7;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      oval(0, 0, 3.8, 3.8, 0, '#FFF3C9');
+    } else if (kind === 'ball') {
+      oval(0, 0, 15, 15, 0, color);
+      ctx.beginPath();
+      ctx.moveTo(-14.5, -2);
+      ctx.bezierCurveTo(-5, 5, 5, -9, 14.5, -2);
+      ctx.lineTo(14, 4);
+      ctx.bezierCurveTo(4, -3, -5, 11, -14, 4);
+      ctx.closePath();
+      ctx.fillStyle = '#FFF1C2';
+      ctx.fill();
+      oval(-4.5, -8, 4.5, 2.3, -0.45, '#FFFDF1', false);
+    } else {
+      const bunny = kind === 'bunny';
+      for (const side of [-1, 1]) {
+        const x = side * (bunny ? 7 : 11);
+        const y = bunny ? -25 : -18;
+        const a = side * 0.2;
+        oval(x, y, 5.9, bunny ? 12.5 : 6, a, color);
+        oval(x, y, 3, bunny ? 8.6 : 3.2, a, '#F38F89', false);
+      }
+      oval(0, 7, 12, 11.5, 0, color);
+      oval(0, 9, 7.5, 7.5, 0, '#FFF2D5', false);
+      for (const side of [-1, 1]) {
+        oval(12 * side, 5, 4.6, 6.6, side * 0.52, color);
+        oval(8.8 * side, 15, 5.5, 5.1, 0, color);
+      }
+      oval(0, -8, 15, 12.8, 0, color);
+      oval(0, -4.4, 6.4, 5.1, 0, '#FFF0D4', false);
+      for (const side of [-1, 1]) {
+        oval(6.4 * side, -9.5, 1.8, 2.2, 0, '#422920', false);
+        oval(10 * side, -5.8, 2.7, 1.7, 0, '#EF9486', false);
+      }
+      oval(0, -6, 2.3, 1.6, 0, '#5C3731', false);
+      ctx.strokeStyle = '#663E32';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-3, -3); ctx.quadraticCurveTo(0, -1, 0, -5);
+      ctx.quadraticCurveTo(0, -1, 3, -3);
+      ctx.stroke();
+    }
+  }
+
+  function renderRightCushion(picture = false) {
+    const landedHere = !picture && landedAt(2);
+    const sq = picture ? 0 : destItems[2].squish;
+    ctx.save();
+    placeDestination(2, picture, 84 + sq * 0.5, 13);
+
+    const halfW = 73 + sq * 0.52;
+    const topEdge = -84 + sq * 0.62;
+    const centerSinkY = topEdge + sq * 0.78;
+    const midY = topEdge * 0.52;
+
+    function drawLargeTassel(tx, ty, dirX, dirY) {
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.rotate(Math.atan2(dirY, dirX));
+      ctx.fillStyle = '#FFD056';
+      ctx.strokeStyle = '#875416';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(2, -3.5);
+      ctx.lineTo(17, -8);
+      ctx.lineTo(17, 8);
+      ctx.lineTo(2, 3.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#B87A22';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(7, -3.5); ctx.lineTo(16, -5);
+      ctx.moveTo(7, 0);    ctx.lineTo(16, 0);
+      ctx.moveTo(7, 3.5);  ctx.lineTo(16, 5);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFE48F';
+      ctx.strokeStyle = '#875416';
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawLargeTassel(-halfW + 3, topEdge + 11, -1, -0.45 - sq * 0.02);
+    drawLargeTassel(halfW - 3, topEdge + 11, 1, -0.45 - sq * 0.02);
+    drawLargeTassel(-halfW + 2, -9, -1, 0.32);
+    drawLargeTassel(halfW - 2, -9, 1, 0.32);
+
+    // Plump velvet cushion body
+    const cushGrad = ctx.createLinearGradient(0, topEdge - 6, 0, 0);
+    cushGrad.addColorStop(0, '#FFB3A6');
+    cushGrad.addColorStop(0.45, '#F07D6E');
+    cushGrad.addColorStop(1, '#C65044');
+    ctx.fillStyle = cushGrad;
+    ctx.strokeStyle = '#732922';
+    ctx.lineWidth = 2.7;
+
+    ctx.beginPath();
+    ctx.moveTo(-halfW, midY);
+    ctx.bezierCurveTo(-halfW - 4, topEdge - 7, -34, centerSinkY - 7, 0, centerSinkY);
+    ctx.bezierCurveTo(34, centerSinkY - 7, halfW + 4, topEdge - 7, halfW, midY);
+    ctx.bezierCurveTo(halfW + 4, -2, 38, 2, 0, 0);
+    ctx.bezierCurveTo(-38, 2, -halfW - 4, -2, -halfW, midY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Soft top highlight puff
+    ctx.fillStyle = 'rgba(255, 240, 232, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(-28, topEdge + 15 + sq * 0.3, 24, 7, -0.14, 0, Math.PI * 2);
+    ctx.ellipse(28, topEdge + 15 + sq * 0.3, 24, 7, 0.14, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cream corded piping seam across middle
+    ctx.strokeStyle = '#FFF1D0';
+    ctx.lineWidth = 3.4;
+    ctx.beginPath();
+    ctx.moveTo(-halfW + 3, midY + 1);
+    ctx.quadraticCurveTo(0, midY + 10 + sq * 0.42, halfW - 3, midY + 1);
+    ctx.stroke();
+
+    // Tufted buttons & plush pleat lines
+    const btnPositions = landedHere ? [-34, 34] : [-34, 0, 34];
+    for (let i = 0; i < btnPositions.length; i++) {
+      const bx = btnPositions[i];
+      const by = (centerSinkY + midY) * 0.5 - 3;
+      ctx.strokeStyle = 'rgba(130, 42, 34, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(bx - 8, by - 4); ctx.lineTo(bx + 8, by + 4);
+      ctx.moveTo(bx - 8, by + 4); ctx.lineTo(bx + 8, by - 4);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFE08A';
+      ctx.strokeStyle = '#875416';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(bx, by, 4.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (landedHere) {
+      renderCushionCurledChild(0, centerSinkY + 12, child.landTime, sq);
+    }
+    ctx.restore();
+
+    if (!picture) {
+      ctx.save();
+      ctx.translate(COLS[2], DEST_BASE_Y);
+      renderKeepsakes(2, CUSHION_TOYS, drawCushionToy);
+      ctx.restore();
+    }
+  }
+
+  // ==================== Fourth destination: watering can & flowers ====================
+  const NEW_BLOOMS = [
+    ['flower', 42, -54, -0.2, 0.92, '#FFCC4D'],
+    ['flower', 83, -62,  0.3, 0.90, '#AE94EA'],
+    ['flower', 45, -89, -0.1, 0.83, '#FFF5D3'],
+    ['flower', 83, -94,  0.1, 0.80, '#FF9363'],
+    ['flower', 62,-107, -0.2, 0.88, '#F985AD'],
+    ['flower', 64, -46,  0.2, 0.76, '#FF9C7B'],
+    ['flower', 97, -42,  0.1, 0.72, '#FFE476'],
+    ['flower', 29, -34, -0.1, 0.68, '#F795AE'],
+    ['flower', 98, -79,  0.3, 0.65, '#F6B2D3'],
+    ['flower', 32,-107, -0.2, 0.67, '#B7A4FF']
+  ];
+
+  function renderWateringCan(picture = false) {
+    const watering = !picture && landedAt(3);
+    const t = watering ? child.landTime : 0;
+    const pour = Math.sin(Math.PI * clamp(t / 2.65, 0, 1));
+    const outline = '#215770';
+    ctx.save();
+    placeDestination(3, picture, 91, 12);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (watering) renderActiveChild(true);
+
+    // A stem for every new blossom, starting inside the little clay pot.
+    const flowers = picture ? 0 : Math.min(destItems[3].visits, NEW_BLOOMS.length);
+    ctx.save();
+    ctx.translate(61, -25);
+    ctx.rotate(pour * Math.sin(7 * t) * 0.1);
+    ctx.translate(-61, 25);
+    for (let i = -1; i < flowers; i++) {
+      const x = i < 0 ? 64 : NEW_BLOOMS[i][1];
+      const y = i < 0 ? -75 : NEW_BLOOMS[i][2];
+      ctx.beginPath();
+      ctx.moveTo(61, -24);
+      ctx.quadraticCurveTo(lerp(61, x, 0.76), lerp(-24, y, 0.45), x, y);
+      ctx.strokeStyle = '#39774A';
+      ctx.lineWidth = i < 0 ? 5.8 : 3.4;
+      ctx.stroke();
+    }
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(61, -33);
+      ctx.scale(side, 1);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(5, -20, 29, -18);
+      ctx.quadraticCurveTo(24, 3, 0, 0);
+      ctx.fillStyle = '#87CE73';
+      ctx.strokeStyle = '#346740';
+      ctx.lineWidth = 2.2;
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, 0); ctx.lineTo(19, -12);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(64, -75);
+    ctx.scale(1.27, 1.27);
+    drawHatTrim('flower', '#FF7F9C');
+    ctx.restore();
+    if (!picture) renderKeepsakes(3, NEW_BLOOMS, drawHatTrim);
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.moveTo(40, -27); ctx.lineTo(82, -27);
+    ctx.lineTo(76, -1); ctx.lineTo(46, -1); ctx.closePath();
+    ctx.fillStyle = '#D9794B';
+    ctx.strokeStyle = '#834127';
+    ctx.lineWidth = 2.4;
+    ctx.fill(); ctx.stroke();
+    drawRoundedRect(36, -32, 50, 10, 4);
+    ctx.fillStyle = '#FFA265';
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#FFD39B';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(50, -16); ctx.lineTo(52, -7); ctx.stroke();
+
+    // Enamel can with a loop handle, flared spout and a brass sprinkler rose.
+    ctx.save();
+    ctx.translate(-25, -31 - 7 * pour);
+    ctx.rotate(0.21 * pour);
+    ctx.translate(25, 31);
+    for (const [width, color] of [[12, outline], [7, '#62D5CF']]) {
+      ctx.beginPath();
+      ctx.moveTo(-51, -13);
+      ctx.bezierCurveTo(-92, -23, -75, -70, -50, -49);
+      ctx.moveTo(-49, -56);
+      ctx.bezierCurveTo(-57, -98, -6, -98, -10, -56);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(-10, -38); ctx.lineTo(17, -81); ctx.lineTo(25, -75);
+    ctx.lineTo(-6, -9); ctx.closePath();
+    ctx.fillStyle = '#48C0BF';
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2.6;
+    ctx.fill(); ctx.stroke();
+    ctx.save();
+    ctx.translate(21, -78);
+    ctx.rotate(0.54);
+    ctx.beginPath();
+    ctx.moveTo(-5, 6); ctx.lineTo(-13, -6); ctx.lineTo(13, -6); ctx.lineTo(5, 6);
+    ctx.closePath();
+    ctx.fillStyle = '#EEA537';
+    ctx.strokeStyle = '#90521B';
+    ctx.fill(); ctx.stroke();
+    drawRoundedRect(-15, -10, 30, 6.5, 3);
+    ctx.fillStyle = '#FFDE73';
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+
+    const enamel = ctx.createLinearGradient(-58, -50, 0, -21);
+    enamel.addColorStop(0, '#A3EEE4');
+    enamel.addColorStop(0.55, '#40C7C5');
+    enamel.addColorStop(1, '#2297AA');
+    drawRoundedRect(-59, -59, 61, 58, 10);
+    ctx.fillStyle = enamel;
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2.7;
+    ctx.fill(); ctx.stroke();
+    drawRoundedRect(-61, -61, 65, 8, 4);
+    ctx.fillStyle = '#7FE0D5';
+    ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#D7FFF1';
+    ctx.lineWidth = 3.3;
+    ctx.beginPath();
+    ctx.moveTo(-51, -45); ctx.lineTo(-51, -20);
+    ctx.moveTo(-46, -9); ctx.lineTo(-13, -9);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(-27, -31);
+    drawHatTrim('flower', '#FFF8CB');
+    ctx.restore();
+    ctx.restore();
+
+    // Drops follow a short arc from the moving spout to the flower.
+    const angle = 0.21 * pour;
+    const sx = -25 + 50 * Math.cos(angle) + 55 * Math.sin(angle);
+    const sy = -31 - 7 * pour + 50 * Math.sin(angle) - 55 * Math.cos(angle);
+    const n = watering && t < 2.65 ? 7 : 3;
+    for (let i = 0; i < n; i++) {
+      const u = n === 7 ? (t * 1.65 + i / n) % 1 : (i + 0.5) / n;
+      const x = lerp(sx, 46 + 5 * (i % 3), u);
+      const y = lerp(sy, -49, u) - 72 * u * (1 - u);
+      ctx.beginPath();
+      ctx.ellipse(x, y, 2.5, 4, Math.atan2(32, 144 * u - 35), 0, Math.PI * 2);
+      ctx.fillStyle = '#8AE6FF';
+      ctx.strokeStyle = '#247C9E';
+      ctx.lineWidth = 1.3;
+      ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ==================== Child Character ====================
+  function renderSeatedMunchingChild(x, groundY, t) {
+    ctx.save();
+    ctx.translate(x, groundY);
+    ctx.scale(CHILD_SCALE, CHILD_SCALE);
+
+    const kickA = Math.sin(t * 11.5) * 8.5;
+    const kickB = Math.sin(t * 11.5 + Math.PI) * 8.5;
+    const chew = Math.sin(t * 13.5) * 2.2;
+    const happyWave = Math.sin(t * 8.0) * 0.32;
+
+    // Scarf resting behind
+    ctx.fillStyle = '#E64D45';
+    ctx.strokeStyle = '#7A221D';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-8, -36);
+    ctx.quadraticCurveTo(-26, -30, -31, -17);
+    ctx.quadraticCurveTo(-19, -17, -7, -28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Raised celebratory back arm waving happily!
+    ctx.save();
+    ctx.translate(-11, -37);
+    ctx.rotate(-0.85 + happyWave);
+    ctx.strokeStyle = '#3E88AD';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-14, -12);
+    ctx.stroke();
+    ctx.fillStyle = '#FAD8B6';
+    ctx.strokeStyle = '#5E3921';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(-15, -13, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Tunic torso seated
+    ctx.fillStyle = '#4B9AC0';
+    ctx.strokeStyle = '#26536B';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-17, -10);
+    ctx.quadraticCurveTo(-16, -40, 0, -42);
+    ctx.quadraticCurveTo(16, -40, 18, -10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Kicking legs stretched out clearly
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#FAD8B6';
+    ctx.lineWidth = 8.2;
+    ctx.beginPath();
+    ctx.moveTo(6, -10);
+    ctx.lineTo(25, -8 + kickA);
+    ctx.moveTo(-1, -8);
+    ctx.lineTo(19, -3 + kickB);
+    ctx.stroke();
+
+    // Big boots kicking up & down
+    ctx.fillStyle = '#7A472A';
+    ctx.strokeStyle = '#4A2916';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(28, -8 + kickA, 7.8, 5.2, -0.25, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(22, -3 + kickB, 7.8, 5.2, -0.25, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Large Expressive Head
+    ctx.save();
+    ctx.translate(1, -58 + Math.sin(t * 6.5) * 1.8);
+    ctx.fillStyle = '#FAD8B6';
+    ctx.strokeStyle = '#5E3921';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Puffing cheek while munching
+    ctx.fillStyle = '#FAD0A8';
+    ctx.beginPath();
+    ctx.arc(10, 4, 5.2 + Math.max(0, chew), 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hair & cowlick
+    ctx.fillStyle = '#6E4329';
+    ctx.strokeStyle = '#472916';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -2, 16.6, Math.PI * 0.92, Math.PI * 2.08);
+    ctx.quadraticCurveTo(8, -7, -15, -3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Happy curved beaming eyes
+    ctx.strokeStyle = '#362013';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(-4, -1, 3.6, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(7.5, -1, 3.6, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+
+    // Rosy cheeks & chewing mouth
+    ctx.fillStyle = 'rgba(244, 118, 106, 0.65)';
+    ctx.beginPath();
+    ctx.arc(-9.5, 4.5, 3.6, 0, Math.PI * 2);
+    ctx.arc(9.5, 4.8, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#8C4332';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(3.5, 5.5, 3.0 + chew * 0.35, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+    ctx.restore();
+
+    // Neck scarf collar
+    ctx.fillStyle = '#F0554D';
+    ctx.strokeStyle = '#7A221D';
+    ctx.lineWidth = 1.8;
+    drawRoundedRect(-11, -44, 22, 8, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Front arm holding big chocolate-chip cookie near mouth
+    ctx.strokeStyle = '#4B9AC0';
+    ctx.lineWidth = 7.8;
+    ctx.beginPath();
+    ctx.moveTo(8, -36);
+    ctx.lineTo(14, -47 + chew * 0.5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#EAA956';
+    ctx.strokeStyle = '#6E3E12';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(17, -50 + chew * 0.5, 7.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#FAD8B6';
+    ctx.strokeStyle = '#5E3921';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(13.5, -47 + chew * 0.5, 5.0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function renderCushionCurledChild(x, sinkY, t, squish) {
+    ctx.save();
+    ctx.translate(x, sinkY);
+    ctx.scale(CHILD_SCALE, CHILD_SCALE);
+
+    const settle = clamp((t - 0.82) / 0.55, 0, 1);
+    const curl = settle * settle * (3 - 2 * settle);
+    const bounceLift = t < 0.85 ? Math.max(0, -Math.sin(t * Math.PI * 3.6)) * 12 : 0;
+    const breath = Math.sin(t * 2.6) * 1.6 * curl;
+
+    ctx.translate(0, -6 - bounceLift + breath * 0.4);
+    ctx.rotate(lerp(-0.18, 0.12, curl));
+
+    // Tucked legs & big boots (flailing gently during elastic rebounds, then tucked cozily)
+    const legFlail = (1 - curl) * Math.sin(t * 14) * 7;
+    ctx.strokeStyle = '#FAD8B6';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(10, -3);
+    ctx.lineTo(24 - curl * 4, -1 + legFlail);
+    ctx.stroke();
+
+    ctx.fillStyle = '#7A472A';
+    ctx.strokeStyle = '#4A2916';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(26 - curl * 5, 0 + legFlail, 7.8, 5.2, 0.3, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(20 - curl * 3, 4 - legFlail * 0.5, 7.8, 5.2, 0.2, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Curled blue tunic body
+    ctx.fillStyle = '#4B9AC0';
+    ctx.strokeStyle = '#26536B';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(3, -5, 21, 14 + breath * 0.35, -0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Warm scarf
+    ctx.fillStyle = '#F0554D';
+    ctx.strokeStyle = '#7A221D';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(-10, -8, 8, 11.5, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Head resting cozily on folded hands
+    ctx.save();
+    ctx.translate(-23, -11);
+    ctx.rotate(-0.24);
+
+    ctx.fillStyle = '#FAD8B6';
+    ctx.strokeStyle = '#5E3921';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(3, 12, 5.2, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(9, 11.5, 5.2, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 15.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#6E4329';
+    ctx.strokeStyle = '#472916';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(-1, -2, 16.4, Math.PI * 0.75, Math.PI * 2.05);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Peaceful closed sleeping eyes & contented smile
+    ctx.strokeStyle = '#362013';
+    ctx.lineWidth = 2.3;
+    ctx.beginPath();
+    ctx.arc(-3.5, 1.5, 3.4, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(6.5, 1.5, 3.4, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(244, 118, 106, 0.62)';
+    ctx.beginPath();
+    ctx.arc(-7.5, 6, 3.6, 0, Math.PI * 2);
+    ctx.arc(8.5, 6, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#8C4332';
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.arc(1.5, 6.5, 3.2, 0.2, Math.PI - 0.2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function renderActiveChild(watering = false) {
+    if (!watering && (gameState === 'LANDED' || gameState === 'WAIT_RESET')) return;
+
+    let drawX = watering ? -93 : child.x;
+    let drawFootY = watering ? -1 - 15 * Math.sin(Math.PI * clamp(child.landTime / 0.42, 0, 1)) : child.footY;
+    let alpha = 1;
+
+    if (gameState === 'RESETTING') {
+      const u = clamp(child.resetAnimT, 0, 1);
+      const ease = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      drawX = lerp(child.resetFromX, COLS[round().start], ease);
+      drawFootY = lerp(child.resetFromY, TOP_Y, ease) - Math.sin(u * Math.PI) * 36;
+      alpha = 0.6 + 0.4 * u;
+    }
+
+    // Stage 1: Double pulsing invite ripple rings around the enlarged child
+    if (gameState === 'STAGE1_WAIT') {
+      const cx = child.x;
+      const cy = WAIT_CENTER_Y;
+      for (let rIdx = 0; rIdx < 2; rIdx++) {
+        const phase = ((globalTime * 0.52) + rIdx * 0.5) % 1;
+        const rad = 46 + phase * 48;
+        const a = Math.sin(phase * Math.PI) * 0.55;
+        ctx.strokeStyle = `rgba(226, 166, 82, ${a.toFixed(3)})`;
+        ctx.lineWidth = 2.6 - phase * 0.9;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(drawX, drawFootY);
+
+    const sliding = gameState === 'SLIDING';
+    const isHoriz = sliding && (child.mode === 'horizontal' || child.mode === 'turn_to_horiz');
+    const descending = sliding && !isHoriz;
+    const launch = descending ? Math.max(0, 1 - (globalTime - child.slideAt) / 0.52) : 0;
+    const s = Math.sin(child.limbPhase);
+    const c = Math.cos(child.limbPhase);
+    let bodyTilt = 0;
+    let snapScaleX = 1;
+    let snapScaleY = 1;
+    let spring = 0;
+    if (isHoriz) {
+      bodyTilt = child.turnDir * (0.32 + c * 0.045);
+      if (child.mode === 'turn_to_horiz') {
+        snapScaleX = 1.15;
+        snapScaleY = 0.88;
+        bodyTilt = child.turnDir * 0.45;
+      }
+      if (Number.isFinite(child.activeRung.bonusAt)) {
+        // The illustration springs up. The path and the next catch stay on the ribbon.
+        const age = globalTime - child.activeRung.bonusAt;
+        const u = clamp((age - 0.08) / 0.54, 0, 1);
+        const v = clamp((age - 0.62) / 0.26, 0, 1);
+        spring = 4 * u * (1 - u) + 0.24 * 4 * v * (1 - v);
+        const squash = Math.max(0, 1 - age / 0.09) + Math.max(0, 1 - Math.abs(age - 0.62) / 0.085);
+        snapScaleX += 0.16 * squash - 0.07 * spring;
+        snapScaleY += 0.08 * spring - 0.14 * squash;
+        bodyTilt -= child.turnDir * 0.19 * spring;
+        ctx.translate(0, -43 * spring);
+      }
+    } else if (descending) {
+      bodyTilt = -0.3 - 0.05 * s - 0.12 * launch;
+      if (child.mode === 'turn_to_vert') {
+        snapScaleX = 0.89;
+        snapScaleY = 1.12;
+      }
+    }
+    ctx.scale(CHILD_SCALE * snapScaleX, CHILD_SCALE * snapScaleY);
+    ctx.rotate(bodyTilt);
+
+    // The soles are given in rail coordinates, the hands in torso coordinates.
+    let footLX = -7.8, footRX = 7.8;
+    let liftL = 0, liftR = 0;
+    let bootTiltL = 0, bootTiltR = 0;
+    let armL_X = -13, armL_Y = -28;
+    let armR_X = 13,  armR_Y = -28;
+    let peekDown = 0;
+    let headTilt = 0;
+
+    if (watering) {
+      const wave = Math.sin(child.landTime * 8);
+      armL_X = -22 + 3 * wave;
+      armL_Y = -47 + 4 * wave;
+      armR_X = 16;
+      armR_Y = -26 - 8 * Math.sin(Math.PI * clamp(child.landTime / 2.65, 0, 1));
+      headTilt = 0.15 + 0.04 * wave;
+      peekDown = 1;
+    } else if (gameState === 'STAGE1_WAIT') {
+      const cycle = (globalTime * Math.PI * 2) / 2.4;
+      const swing = Math.sin(cycle);
+      footLX -= swing * 7;
+      footRX += swing * 7;
+      liftL = Math.max(0, swing) * 5;
+      liftR = Math.max(0, -swing) * 5;
+      bootTiltL = -swing * 0.2;
+      bootTiltR = swing * 0.2;
+      peekDown = 3.2 + Math.sin(cycle * 0.5) * 1.1;
+      headTilt = Math.sin(cycle * 0.5) * 0.08;
+      armL_X = -9; armL_Y = -29;
+      armR_X = 15 + swing * 4;
+      armR_Y = -25 + Math.cos(cycle) * 3;
+    } else if (isHoriz) {
+      // Lean into the turn, reaching forward with one hand and trailing the other.
+      const dir = child.turnDir;
+      footLX = -6 + s * 11;
+      footRX = 6 - s * 11;
+      liftL = Math.max(0, c) * 9;
+      liftR = Math.max(0, -c) * 9;
+      bootTiltL = s * 0.28;
+      bootTiltR = -s * 0.28;
+      armL_X = -30 + s * 4;
+      armR_X = 30 + s * 4;
+      armL_Y = dir < 0 ? -44 - c * 5 : -27 + c * 4;
+      armR_Y = dir > 0 ? -44 + c * 5 : -27 - c * 4;
+      armL_Y -= 16 * spring;
+      armR_Y -= 16 * spring;
+      liftL += 6 * spring;
+      liftR += 6 * spring;
+      headTilt = -dir * 0.12;
+    } else if (descending) {
+      // Kick out, throw the free arm high and keep one hand and boot on the pole.
+      footRX = 0;
+      footLX = -26 - s * 4 - launch * 4;
+      liftL = 12 + 5 * c + launch * 6;
+      bootTiltL = 0.42 + s * 0.21;
+      armL_X = -29 + c * 3;
+      armL_Y = -53 - s * 5 - launch * 5;
+      armR_Y = -30 + c * 3;
+      armR_X = Math.tan(bodyTilt) * armR_Y + 2;
+      headTilt = 0.14 + c * 0.055;
+    }
+
+    // Soft character shadow
+    ctx.fillStyle = `rgba(38, 22, 10, ${(env.shadowAlpha * 0.85).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(5, -38, 19, 36, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dynamic billowing vermilion scarf (Y = -44)
+    const sAmp = gameState === 'STAGE1_WAIT' ? 0.22 : child.scarfAmp;
+    const sDir = watering ? -1 : (isHoriz ? -child.turnDir : 1);
+    const wave1 = Math.sin(child.scarfWave) * (7 + sAmp * 15);
+    const wave2 = Math.cos(child.scarfWave * 0.85) * (5 + sAmp * 12);
+    const scarfLen = 20 + sAmp * 26;
+    const updraft = descending ? 16 * clamp((child.footY - TOP_Y) / 34, 0, 1) : 0;
+
+    ctx.fillStyle = '#D9453E';
+    ctx.strokeStyle = '#751F1B';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(0, -45);
+    ctx.quadraticCurveTo(
+      sDir * scarfLen * 0.55,
+      -50 - sAmp * 10 + wave1 * 0.5 - updraft * 0.45,
+      sDir * scarfLen,
+      -44 - sAmp * 7 + wave1 * 0.65 - updraft
+    );
+    ctx.lineTo(sDir * (scarfLen - 4), -35 - sAmp * 4 + wave1 * 0.65 - updraft);
+    ctx.quadraticCurveTo(sDir * scarfLen * 0.45, -39 + wave1 * 0.4 - updraft * 0.4, 0, -39);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#F25F57';
+    ctx.beginPath();
+    ctx.moveTo(0, -43);
+    ctx.quadraticCurveTo(
+      sDir * scarfLen * 0.45,
+      -39 + wave2 * 0.4,
+      sDir * (scarfLen * 0.82),
+      -30 + wave2 - updraft * 0.8
+    );
+    ctx.lineTo(sDir * (scarfLen * 0.82 - 5), -24 + wave2 - updraft * 0.8);
+    ctx.quadraticCurveTo(sDir * scarfLen * 0.35, -33, 0, -38);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Undo the lean for the feet so the planted boot still meets the rail.
+    function drawLeg(hipX, soleX, lift, bootTilt) {
+      const bx = soleX * Math.cos(bodyTilt) - lift * Math.sin(bodyTilt);
+      const by = -soleX * Math.sin(bodyTilt) - lift * Math.cos(bodyTilt);
+      const bend = Math.min(6, lift * 0.45);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hipX, -18);
+      ctx.quadraticCurveTo((hipX + bx) / 2 + Math.sign(hipX) * bend,
+        (by - 22) / 2 - bend * 0.7, bx, by - 4);
+      ctx.strokeStyle = '#5E3921';
+      ctx.lineWidth = 9.6;
+      ctx.stroke();
+      ctx.strokeStyle = '#FAD8B6';
+      ctx.lineWidth = 6.6;
+      ctx.stroke();
+      drawBoot(bx, by, bootTilt - bodyTilt);
+    }
+
+    // Left & Right Storybook Boots
+    function drawBoot(bx, by, tilt) {
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(tilt);
+      ctx.fillStyle = '#7A472A';
+      ctx.strokeStyle = '#472714';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, -3.8, 7.6, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#F5E1C0';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-5.5, -1.5);
+      ctx.lineTo(5.5, -1.5);
+      ctx.stroke();
+      ctx.restore();
+    }
+    drawLeg(-6.5, footLX, liftL, bootTiltL);
+    drawLeg(6.5, footRX, liftR, bootTiltR);
+
+    // Storybook A-Line Tunic Body (Y = -44..-16)
+    const tunicGrad = ctx.createLinearGradient(0, -44, 0, -15);
+    tunicGrad.addColorStop(0, '#5CB0D6');
+    tunicGrad.addColorStop(1, '#3D84A8');
+    ctx.fillStyle = tunicGrad;
+    ctx.strokeStyle = '#245066';
+    ctx.lineWidth = 2.3;
+    ctx.beginPath();
+    ctx.moveTo(-10.5, -43);
+    ctx.lineTo(10.5, -43);
+    ctx.quadraticCurveTo(16.5, -26, 17.5, -16);
+    ctx.quadraticCurveTo(0, -13.5, -17.5, -16);
+    ctx.quadraticCurveTo(-16.5, -26, -10.5, -43);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cream hem & buttons on tunic
+    ctx.strokeStyle = '#FFF4DC';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-15.5, -18.5);
+    ctx.quadraticCurveTo(0, -16.5, 15.5, -18.5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFE8B3';
+    ctx.beginPath();
+    ctx.arc(0, -34, 2.1, 0, Math.PI * 2);
+    ctx.arc(0, -27, 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Expressive Left & Right Arms + Hands
+    function drawArm(sx, sy, hx, hy) {
+      const elbowX = (sx + hx) * 0.5 + (sx < 0 ? -4 : 4);
+      const elbowY = (sy + hy) * 0.5 + 1.5;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#245066';
+      ctx.lineWidth = 9.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(elbowX, elbowY, hx, hy);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#52A2C7';
+      ctx.lineWidth = 6.2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(elbowX, elbowY, hx, hy);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FAD8B6';
+      ctx.strokeStyle = '#5E3921';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    drawArm(-10.5, -39, armL_X, armL_Y);
+    drawArm(10.5, -39, armR_X, armR_Y);
+
+    // Snug Neck Scarf Collar
+    ctx.fillStyle = '#F25A52';
+    ctx.strokeStyle = '#751F1B';
+    ctx.lineWidth = 2;
+    drawRoundedRect(-11.5, -46.5, 23, 7.5, 3.8);
+    ctx.fill();
+    ctx.stroke();
+
+    // The face is kept upright enough to read during a turn.
+    ctx.save();
+    ctx.translate(0, -61 + peekDown * 0.45);
+    ctx.rotate(headTilt);
+
+    // Back hair
+    ctx.fillStyle = '#6B4026';
+    ctx.strokeStyle = '#422513';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, -1, 16.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Ears
+    ctx.fillStyle = '#FAD8B6';
+    ctx.strokeStyle = '#5E3921';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(-15, 1.5, 3.8, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(15, 1.5, 3.8, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    // Face
+    ctx.fillStyle = '#FAD8B6';
+    ctx.strokeStyle = '#5E3921';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 1, 15.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Storybook bangs & lively cowlick tuft reaching Y = -78
+    ctx.fillStyle = '#75472B';
+    ctx.strokeStyle = '#422513';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -1.5, 16.2, Math.PI * 0.95, Math.PI * 2.05);
+    ctx.quadraticCurveTo(6, -5.5, 0, -3.5);
+    ctx.quadraticCurveTo(-7, -6.5, -16, -0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#59331B';
+    ctx.lineWidth = 3.0;
+    ctx.beginPath();
+    ctx.moveTo(0, -14.5);
+    ctx.quadraticCurveTo(4, -18.5, 8.5, -16);
+    ctx.stroke();
+
+    // Eyes, Eyebrows & Mouth
+    const eyeY = 1.2 + peekDown * 0.6;
+    const lookX = watering ? 2.2 : child.turnDir * 2.6;
+    const blink = (Math.sin(globalTime * 2.7 + 1.2) > 0.97) ? 0.18 : 1.0;
+
+    // Expressive eyebrows
+    ctx.strokeStyle = '#4A2B17';
+    ctx.lineWidth = 1.9;
+    const browLift = gameState === 'STAGE1_WAIT' ? -1.5 : -child.smileAmount * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-8.8 + lookX * 0.5, eyeY - 5.2 + browLift);
+    ctx.quadraticCurveTo(-5.8 + lookX * 0.5, eyeY - 6.8 + browLift, -2.8 + lookX * 0.5, eyeY - 5.0 + browLift);
+    ctx.moveTo(2.8 + lookX * 0.5, eyeY - 5.0 + browLift);
+    ctx.quadraticCurveTo(5.8 + lookX * 0.5, eyeY - 6.8 + browLift, 8.8 + lookX * 0.5, eyeY - 5.2 + browLift);
+    ctx.stroke();
+
+    if (child.smileAmount > 0.68 && gameState === 'SLIDING' && !isHoriz) {
+      // Stage 3 beaming happy crescent eyes!
+      ctx.strokeStyle = '#362013';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(-5.8 + lookX, eyeY + 0.5, 3.5, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(5.8 + lookX, eyeY + 0.5, 3.5, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+    } else {
+      // Big clear dark eyes with bright catchlights
+      ctx.fillStyle = '#362013';
+      ctx.beginPath();
+      ctx.ellipse(-5.8 + lookX, eyeY, 2.9, 3.3 * blink, 0, 0, Math.PI * 2);
+      ctx.ellipse(5.8 + lookX, eyeY, 2.9, 3.3 * blink, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (blink > 0.5) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(-6.7 + lookX, eyeY - 1.1, 1.25, 0, Math.PI * 2);
+        ctx.arc(4.9 + lookX, eyeY - 1.1, 1.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Warm rosy cheeks
+    ctx.fillStyle = `rgba(244, 120, 108, ${(0.48 + child.smileAmount * 0.25).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(-9.6 + lookX * 0.5, eyeY + 4.2, 3.4, 0, Math.PI * 2);
+    ctx.arc(9.6 + lookX * 0.5, eyeY + 4.2, 3.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Expressive Mouth
+    if (gameState === 'STAGE1_WAIT') {
+      // Curious peeking little "o" smile
+      ctx.fillStyle = '#9E4838';
+      ctx.beginPath();
+      ctx.ellipse(0, eyeY + 6.2, 2.3, 2.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (child.smileAmount > 0.62 || isHoriz) {
+      // Big joyful open grin!
+      ctx.fillStyle = '#8F382C';
+      ctx.strokeStyle = '#5E241C';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(lookX * 0.6, eyeY + 4.4, 4.4, 0.08, Math.PI - 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#F28B82';
+      ctx.beginPath();
+      ctx.arc(lookX * 0.6, eyeY + 7.2, 2.3, Math.PI, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = '#8C4332';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(lookX * 0.6, eyeY + 3.8, 3.6, 0.2, Math.PI - 0.2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // ==================== Orbs, Large Confetti & Light Ribbons ====================
+  function renderTrailingOrbs() {
+    ctx.save();
+    if (gameState === 'SLIDING' && chainCount > 0) {
+      for (let i = chainCount - 1; i >= 0; i--) {
+        const pos = getPointAlongHistory(28 + i * 19);
+        const pulse = 1 + 0.14 * Math.sin(globalTime * 7 - i * 0.7);
+        const r = 7.2 * pulse;
+
+        const og = ctx.createRadialGradient(pos.x, pos.y, 1, pos.x, pos.y, r * 2.4);
+        og.addColorStop(0, 'rgba(255, 253, 224, 0.96)');
+        og.addColorStop(0.45, 'rgba(255, 214, 92, 0.7)');
+        og.addColorStop(1, 'rgba(255, 190, 60, 0)');
+        ctx.fillStyle = og;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, r * 2.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FFFDF0';
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, r * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (gameState === 'LANDED' || gameState === 'WAIT_RESET') {
+      for (let i = 0; i < activeOrbs.length; i++) {
+        const orb = activeOrbs[i];
+        if (orb.done) continue;
+        const og = ctx.createRadialGradient(orb.x, orb.y, 1, orb.x, orb.y, 16);
+        og.addColorStop(0, 'rgba(255, 253, 224, 0.96)');
+        og.addColorStop(0.5, 'rgba(255, 214, 92, 0.7)');
+        og.addColorStop(1, 'rgba(255, 190, 60, 0)');
+        ctx.fillStyle = og;
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, 16, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FFFDF0';
+        ctx.beginPath();
+        ctx.arc(orb.x, orb.y, 4.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function renderConfetti(settledOnly) {
+    ctx.save();
+    for (let i = 0; i < confettiChips.length; i++) {
+      const ch = confettiChips[i];
+      if (settledOnly !== ch.settled) continue;
+
+      ctx.save();
+      ctx.translate(ch.x, ch.y);
+      ctx.rotate(ch.angle);
+      const scaleY = settledOnly ? 0.78 : (0.38 + 0.62 * Math.abs(Math.cos(ch.tiltPhase)));
+      const size = settledOnly ? Math.min(1, 19 / ch.w) : 1;
+      ctx.scale(size, size * scaleY);
+
+      if (settledOnly) {
+        ctx.fillStyle = 'rgba(38, 22, 10, 0.18)';
+        ctx.beginPath();
+        ctx.ellipse(0.8, 1.4, ch.w * 0.5, ch.h * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = ch.color;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.1;
+
+      if (ch.shape === 3) {
+        drawHeartShape(0, 0, ch.w * 0.54);
+      } else if (ch.shape === 2) {
+        drawStarShape(0, 0, ch.w * 0.56, ch.w * 0.28, 5);
+      } else if (ch.shape === 1) {
+        ctx.beginPath();
+        ctx.moveTo(0, -ch.h * 0.6);
+        ctx.lineTo(ch.w * 0.55, 0);
+        ctx.lineTo(0, ch.h * 0.6);
+        ctx.lineTo(-ch.w * 0.55, 0);
+        ctx.closePath();
+      } else {
+        drawRoundedRect(-ch.w * 0.5, -ch.h * 0.5, ch.w, ch.h, 2.8);
+      }
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function renderParticlesAndRings() {
+    ctx.save();
+
+    for (let i = 0; i < windRings.length; i++) {
+      const wr = windRings[i];
+      const u = wr.age / wr.maxAge;
+      const rx = wr.maxR * (0.2 + 0.8 * Math.sqrt(u));
+      const ry = rx * 0.24;
+      ctx.strokeStyle = `rgba(255, 238, 178, ${((1 - u) * 0.62).toFixed(3)})`;
+      ctx.lineWidth = 3.6 * (1 - u * 0.6);
+      ctx.beginPath();
+      ctx.ellipse(wr.x, wr.y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < frictionParticles.length; i++) {
+      const p = frictionParticles[i];
+      const a = 1 - (p.life / p.maxLife);
+      ctx.fillStyle = `rgba(255, 253, 240, ${(a * 0.9).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * (0.5 + 0.5 * a), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (let i = 0; i < bonusSparks.length; i++) {
+      const sp = bonusSparks[i];
+      const a = 1 - (sp.life / sp.maxLife);
+      ctx.fillStyle = sp.gold
+        ? `rgba(255, 222, 92, ${a.toFixed(3)})`
+        : `rgba(255, 246, 204, ${a.toFixed(3)})`;
+      drawStarShape(sp.x, sp.y, sp.size * (0.45 + 0.55 * a), sp.size * 0.48 * a, 4, sp.life * 5);
+      ctx.fill();
+    }
+
+    // Thick, luminous ascending golden comet ribbons rising to light the top beam's star lamps
+    for (let i = 0; i < ascendingThreads.length; i++) {
+      const th = ascendingThreads[i];
+      if (th.trail.length > 1) {
+        for (let j = 1; j < th.trail.length; j++) {
+          const frac = j / th.trail.length;
+          ctx.strokeStyle = `rgba(255, 226, 118, ${(frac * 0.9).toFixed(3)})`;
+          ctx.lineWidth = 2.0 + frac * 4.5;
+          ctx.beginPath();
+          ctx.moveTo(th.trail[j - 1].x, th.trail[j - 1].y);
+          ctx.lineTo(th.trail[j].x, th.trail[j].y);
+          ctx.stroke();
+        }
+        const head = th.trail[th.trail.length - 1];
+        drawStarShape(head.x, head.y, 7.5, 3.5, 5, globalTime * 6);
+        ctx.fillStyle = '#FFFDF0';
+        ctx.fill();
+      }
+    }
+
+    for (let i = 0; i < touchRipples.length; i++) {
+      const rp = touchRipples[i];
+      const u = rp.age / rp.maxAge;
+      const rad = 5 + u * rp.maxR;
+      ctx.strokeStyle = `rgba(225, 176, 98, ${((1 - u) * 0.65).toFixed(3)})`;
+      ctx.lineWidth = 2.4 * (1 - u * 0.5);
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rad, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (gameState === 'WAIT_RESET') {
+      const cx = COLS[round(1).start];
+      const cy = TOP_Y;
+      const pulse = 0.72 + 0.28 * Math.sin(globalTime * 3.4);
+
+      const rg = ctx.createRadialGradient(cx, cy, 6, cx, cy, 56);
+      rg.addColorStop(0, `rgba(255, 242, 188, ${(0.64 * pulse).toFixed(3)})`);
+      rg.addColorStop(0.55, `rgba(255, 212, 120, ${(0.28 * pulse).toFixed(3)})`);
+      rg.addColorStop(1, 'rgba(255, 200, 100, 0)');
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 56, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let k = 0; k < 2; k++) {
+        const ph = ((globalTime * 0.55) + k * 0.5) % 1;
+        const rr = 16 + ph * 42;
+        const ra = Math.sin(ph * Math.PI) * 0.78;
+        ctx.strokeStyle = `rgba(255, 238, 172, ${ra.toFixed(3)})`;
+        ctx.lineWidth = 2.6 - ph;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // ==================== Wish & board choice ====================
+  const destinationArt = [renderLeftHat, renderCenterSweets, renderRightCushion, renderWateringCan];
+
+  function paintHeart(x, y, r) {
+    drawHeartShape(x, y, r);
+    ctx.fillStyle = '#F85F76';
+    ctx.strokeStyle = '#FFF8DD';
+    ctx.lineWidth = Math.max(2.5, r * 0.16);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#FFC8C3';
+    ctx.beginPath();
+    ctx.ellipse(x - 0.48 * r, y - 0.43 * r, r * 0.18, r * 0.1, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function renderWish() {
+    if (gameState === 'LANDED' || gameState === 'WAIT_RESET') {
+      // A thank-you heart for every arrival, including a surprise destination.
+      const u = clamp((child.landTime - 0.42) / 1.95, 0, 1);
+      if (u <= 0 || u >= 1) return;
+      const x = COLS[child.landCol] + [0, -94, 0, -63][child.landCol];
+      const pop = Math.min(1, u * 6) + 0.16 * Math.sin(u * Math.PI * 5) * (1 - u);
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (1 - u) * 4);
+      paintHeart(x + 8 * Math.sin(7 * u), BOT_Y - 36 - 82 * u, 19 * pop);
+      ctx.restore();
+      return;
+    }
+    if (gameState !== 'STAGE1_WAIT' && gameState !== 'SLIDING') return;
+
+    const { start, goal } = round();
+    // At launch the bubble becomes a small reminder above the starting pole.
+    const u = gameState === 'SLIDING' ? clamp((globalTime - child.slideAt) / 1.3, 0, 1) : 0;
+    const tuck = u * u * (3 - 2 * u);
+    const scale = 1 - 0.29 * tuck;
+    ctx.save();
+    ctx.translate(COLS[start], 45 + 60 * tuck + 2.3 * Math.sin(globalTime * 2.8));
+    ctx.scale(scale, scale);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-13, 34);
+    ctx.bezierCurveTo(-43, 39, -67, 21, -56, -2);
+    ctx.bezierCurveTo(-61, -22, -42, -36, -23, -32);
+    ctx.bezierCurveTo(-9, -43, 17, -40, 27, -32);
+    ctx.bezierCurveTo(48, -35, 63, -19, 58, 0);
+    ctx.bezierCurveTo(65, 24, 41, 38, 16, 34);
+    ctx.quadraticCurveTo(12, 42 - 7 * tuck, 1, 48 - 13 * tuck);
+    ctx.quadraticCurveTo(4, 41 - 6 * tuck, 1, 35);
+    ctx.closePath();
+    ctx.fillStyle = '#FFFEF4';
+    ctx.strokeStyle = 'rgba(100, 60, 31, 0.19)';
+    ctx.lineWidth = 8;
+    ctx.stroke();
+    ctx.strokeStyle = '#955F3C';
+    ctx.lineWidth = 2.7;
+    ctx.stroke(); ctx.fill();
+    ctx.strokeStyle = '#FFDAA4';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.save();
+    const iconScale = [0.51, 0.54, 0.5, 0.46][goal];
+    ctx.translate(0, goal === 2 ? 20 : 23);
+    ctx.scale(iconScale, iconScale);
+    destinationArt[goal](true);
+    ctx.restore();
+    paintHeart(44, -24, 12.5 + 0.7 * Math.sin(globalTime * 4.6));
+    ctx.restore();
+  }
+
+  // A wooden button shows the other board, with the actual number of poles.
+  function renderBoardButton() {
+    if (!canSwitchBoard()) return;
+    const { x, y } = BOARD_BUTTON;
+    const pressed = drag.onBoardButton && overBoardButton({ x: drag.curX, y: drag.curY });
+    const expand = board === SMALL_BOARD;
+    const count = expand ? WIDE_BOARD.cols.length : SMALL_BOARD.cols.length;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    drawRoundedRect(-47, -33, 94, 88, 23);
+    ctx.fillStyle = '#8C5128';
+    ctx.fill();
+    ctx.translate(0, pressed ? 6 : 0);
+    const wood = ctx.createLinearGradient(0, -39, 0, 47);
+    wood.addColorStop(0, '#FFF3C5');
+    wood.addColorStop(1, '#EFB76B');
+    drawRoundedRect(-47, -40, 94, 88, 23);
+    ctx.fillStyle = wood;
+    ctx.strokeStyle = '#784627';
+    ctx.lineWidth = 2.8;
+    ctx.fill(); ctx.stroke();
+    drawRoundedRect(-42, -35, 84, 78, 19);
+    ctx.strokeStyle = '#FFF5D2';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    for (const [width, color] of [[8, '#7D4826'], [3.5, '#CB8242']]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let c = 0; c < count; c++) {
+        const px = (c - (count - 1) / 2) * 19;
+        ctx.moveTo(px, -12); ctx.lineTo(px, 21);
+      }
+      ctx.stroke();
+    }
+    for (const [width, color] of [[7.5, '#175966'], [4.2, '#3BCBB0']]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let c = 0; c < count - 1; c++) {
+        const px = (c - (count - 1) / 2) * 19;
+        const py = c % 2 ? 11 : -2;
+        ctx.moveTo(px, py); ctx.lineTo(px + 19, py);
+      }
+      ctx.stroke();
+    }
+    // Outward arrows to spread the poles, inward arrows to bring them back.
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = '#874926';
+    for (const side of [-1, 1]) {
+      const tip = (expand ? 25 : 6) * side;
+      const tail = (expand ? 18 : 13) * side;
+      ctx.beginPath();
+      ctx.moveTo(side * 6, 33); ctx.lineTo(side * 25, 33);
+      ctx.moveTo(tail, 28.5); ctx.lineTo(tip, 33); ctx.lineTo(tail, 37.5);
+      ctx.stroke();
+    }
+    const tilt = Math.sin(globalTime * 2.1) * 0.09;
+    drawStarShape(0, -36, 21, 11.4, 5, tilt - Math.PI / 2);
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = '#94561C';
+    ctx.fillStyle = '#FFD448';
+    ctx.fill(); ctx.stroke();
+    drawStarShape(0, -37, 11, 5.6, 5, tilt - Math.PI / 2);
+    ctx.fillStyle = '#FFF9C9';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ==================== Main Render Frame ====================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    const extLeft = -viewOffsetX / viewScale - 4;
+    const extRight = LW + (window.innerWidth - viewOffsetX - LW * viewScale) / viewScale + 4;
+    const extTop = -viewOffsetY / viewScale - 4;
+    const extBot = LH + (window.innerHeight - viewOffsetY - LH * viewScale) / viewScale + 4;
+
+    renderBackground(extLeft, extRight, extTop, extBot);
+    renderAmidaStructure();
+    renderConfetti(true);
+
+    const playing = gameState === 'STAGE1_WAIT' || gameState === 'SLIDING';
+    // Fire the landing fans from behind the child so a large heart or star
+    // never masks the smile, the bite of cookie or the first new blossom.
+    if (!playing) {
+      renderPlayerRoute();
+      renderConfetti(false);
+    }
+    for (let col = 0; col < COLS.length; col++) destinationArt[col]();
+    if (playing) renderPlayerRoute();
+
+    renderPreviewPulse();
+    renderTrailingOrbs();
+    renderTopBeamAndStarLamps(extLeft, extRight);
+    if (playing) renderWish();
+    renderActiveChild();
+    if (playing) renderConfetti(false);
+    renderParticlesAndRings();
+    if (!playing) renderWish();
+    renderBoardButton();
+
+    ctx.restore();
+  }
+
+  // ==================== Main Loop ====================
+  let lastTimestamp = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - lastTimestamp) * 0.001, 0.05);
+    lastTimestamp = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
